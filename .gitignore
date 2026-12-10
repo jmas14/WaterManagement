@@ -5,3 +5,11 @@ __pycache__/
 .venv/
 .env
 .vscode/
+
+# Release 2: secretos que NUNCA se suben
+master.key
+certs/registry.key
+*.key
+*.jsonl
+wm.db*
+credenciales_*.json
