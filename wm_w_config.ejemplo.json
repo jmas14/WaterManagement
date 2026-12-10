@@ -1,0 +1,8 @@
+{
+  "api_key": "AQUI_VA_EL_API_KEY",
+  "api_central": "http://api_central:8090",
+  "estaciones": {
+    "WS-01": "Alicante",
+    "WS-02": "Madrid"
+  }
+}

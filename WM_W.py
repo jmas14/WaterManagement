@@ -3,13 +3,16 @@ WM_W - Weather Control Office (Release 2).
 
 Uso: python WM_W.py
 
-De momento: consultar_clima() y la maqueta del menú (consola + panel web en el
-puerto 8083). Las opciones del menú todavía no hacen nada.
+De momento: consultar_clima(), leer_config() y la maqueta del menú (consola +
+panel web en el puerto 8083). Solo funciona la opción 1 del menú.
 """
+
+import json
 
 import requests
 
 URL_OPENWEATHER = "https://api.openweathermap.org/data/2.5/weather"
+ARCHIVO_CONFIG = "wm_w_config.json"
 
 
 def consultar_clima(ciudad, api_key):
@@ -27,6 +30,25 @@ def consultar_clima(ciudad, api_key):
     return datos["main"]["temp"], datos["weather"][0]["main"]
 
 
+def leer_config():
+    """Lee wm_w_config.json y devuelve un diccionario con api_key, api_central y estaciones.
+    Se lee entero cada vez que se llama: así se ven los cambios sin reiniciar WM_W.
+    Si el archivo no existe o está mal escrito, lanza una excepción con un mensaje claro."""
+    try:
+        # utf-8-sig: acepta el archivo tanto si el Bloc de notas le pone BOM como si no
+        with open(ARCHIVO_CONFIG, encoding="utf-8-sig") as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        raise Exception(f"No existe {ARCHIVO_CONFIG}. Cópialo de wm_w_config.ejemplo.json "
+                        "y pon tu API key.")
+    except json.JSONDecodeError as e:
+        raise Exception(f"{ARCHIVO_CONFIG} está mal escrito (línea {e.lineno}): {e.msg}")
+    for campo in ("api_key", "api_central", "estaciones"):
+        if campo not in config:
+            raise Exception(f"Falta el campo '{campo}' en {ARCHIVO_CONFIG}")
+    return config
+
+
 def menu():
     """Menú de consola (maqueta): pide los datos, pero aún no hace nada con ellos."""
     while True:
@@ -37,7 +59,17 @@ def menu():
         print(" 0) Salir")
         op = input("Opción: ").strip()
         if op == "1":
-            print("(pendiente de implementar)")
+            try:
+                config = leer_config()
+            except Exception as e:
+                print("Error:", e)
+                continue
+            for id_ws, ciudad in config["estaciones"].items():
+                try:
+                    temp, clima = consultar_clima(ciudad, config["api_key"])
+                    print(f"  {id_ws}: {ciudad} -> {temp} C, {clima}")
+                except Exception as e:
+                    print(f"  {id_ws}: {ciudad} -> Error: {e}")
         elif op == "2":
             id_ws = input("ID de la estación (p. ej. WS-01): ").strip()
             ciudad = input("Ciudad (p. ej. Alicante o Moscow,RU): ").strip()
