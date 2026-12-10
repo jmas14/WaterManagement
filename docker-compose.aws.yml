@@ -25,7 +25,9 @@ services:
     image: arrozconpolloxd/watermanagement:latest
     container_name: central
     restart: unless-stopped
-    command: ["sh", "-c", "rm -f /data/wm.db* && exec python WM_Central.py 5000 kafka:29092 --db /data/wm.db"]
+    # La base de datos ya NO se borra al arrancar: ahora contiene también las altas del Registry.
+    # Para empezar de cero: docker compose -f docker-compose.aws.yml down, y borrar el volumen central_data.
+    command: ["python", "WM_Central.py", "5000", "kafka:29092", "--db", "/data/wm.db"]
     ports:
       - "5000:5000"
       - "8080:8080"
@@ -35,6 +37,21 @@ services:
       - kafka
     stdin_open: true
     tty: true
+    environment:
+      - TZ=CET-1CEST,M3.5.0,M10.5.0/3
+
+  registry:
+    image: arrozconpolloxd/watermanagement:latest
+    container_name: registry
+    restart: unless-stopped
+    # Mismo volumen que la Central: comparten wm.db (tabla registro_ws) y la clave maestra.
+    # El certificado se crea solo la primera vez en /data/certs. 54.205.133.6 = IP pública del router.
+    command: ["python", "WM_Registry.py", "--puerto", "8443", "--db", "/data/wm.db", "--certs", "/data/certs",
+              "--hosts", "54.205.133.6", "registry", "localhost"]
+    ports:
+      - "8443:8443"
+    volumes:
+      - central_data:/data
     environment:
       - TZ=CET-1CEST,M3.5.0,M10.5.0/3
 
