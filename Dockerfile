@@ -12,7 +12,7 @@ COPY . .
 RUN mkdir -p /data
 
 # 5000: sockets de Central | 8080: panel Central | 8081: panel FO | 8082: panel Engine
-EXPOSE 5000 8080 8081 8082
+EXPOSE 5000 8080 8081 8082 8443
 
 # Por defecto arranca Central. FO, Monitor y Engine sobrescriben el comando.
 CMD ["python", "WM_Central.py", "5000", "kafka:29092", "--db", "/data/wm.db"]
