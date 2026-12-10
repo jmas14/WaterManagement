@@ -78,3 +78,14 @@ services:
     profiles: ["manual"]
     environment:
       - TZ=CET-1CEST,M3.5.0,M10.5.0/3
+
+  registry:
+    image: watermanagement
+    container_name: registry
+    command: ["python", "WM_Registry.py", "--puerto", "8443", "--db", "/app/wm.db", "--certs", "/app/certs"]
+    ports:
+      - "8443:8443"
+    volumes:
+      - .:/app
+    environment:
+      - TZ=CET-1CEST,M3.5.0,M10.5.0/3
