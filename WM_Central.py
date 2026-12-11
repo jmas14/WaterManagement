@@ -203,6 +203,11 @@ class Central:
         # Release 2: claves de las WS (las credenciales las deja el Registry en la misma BD)
         self.claves = seguridad.GestorClaves(self.db.conn, self.db.lock, ruta_db)
         self.auditoria = seguridad.Auditoria(self.db.conn, self.db.lock, ruta_db + ".auditoria.jsonl")
+        # Kafka cifrado: un "enlace" por topic (cada uno lleva su contador anti-repetición)
+        self.enlace_ordenes = seguridad.EnlaceKafka("ordenes")
+        self.enlace_telemetria = seguridad.EnlaceKafka("telemetria")
+        self.enlace_solicitudes = seguridad.EnlaceKafka("solicitudes")
+        self._avisos = {}      # para no repetir el mismo aviso de seguridad cada segundo
         revocadas = self.claves.revocadas()
         # Punto 1: al arrancar, cargar las WS de la BD. Todas DESCONECTADAS
         # hasta que su Monitor vuelva a conectar.
@@ -240,8 +245,41 @@ class Central:
                    dict(tipo=tipo, id_fo=id_fo, id_ws=id_ws, **datos), clave=id_fo)
 
     def orden_engine(self, id_ws, tipo, **datos):
-        if self.productor:
-            enviar(self.productor, TOPIC_ORDENES, dict(tipo=tipo, id_ws=id_ws, **datos), clave=id_ws)
+        """Las órdenes a los Engines van cifradas con la clave de esa WS."""
+        if not self.productor:
+            return
+        clave = self.claves.clave(id_ws)
+        if clave is None:
+            log(f"Sin clave vigente para {id_ws}: no puedo enviarle la orden {tipo}")
+            return
+        sobre = self.enlace_ordenes.cifrar(clave, id_ws, dict(tipo=tipo, id_ws=id_ws, **datos))
+        enviar(self.productor, TOPIC_ORDENES, sobre, clave=id_ws)
+
+    def abrir_kafka(self, sobre, enlace, canal):
+        """Descifra un mensaje de un Engine. Devuelve el mensaje, o None si hay que descartarlo
+        (sin cifrar, de una WS sin clave o revocada, manipulado o repetido)."""
+        id_ws = sobre.get("ws")
+        motivo = None
+        if sobre.get("tipo") != "CIFRADO" or not isinstance(id_ws, str) or not isinstance(sobre.get("e"), str):
+            motivo, id_ws = f"mensaje de {canal} sin cifrar", str(id_ws)[:30]
+        else:
+            clave = self.claves.clave(id_ws)
+            if clave is None:
+                motivo = "la WS no está registrada o tiene las claves revocadas"
+            else:
+                try:
+                    mensaje = enlace.descifrar(clave, id_ws, sobre)
+                    if mensaje.get("id_ws") != id_ws:
+                        raise seguridad.ErrorCanal("el ID del mensaje no coincide con el de la clave")
+                    return mensaje
+                except seguridad.ErrorCanal as e:
+                    motivo = str(e)
+        ahora = time.time()
+        if ahora - self._avisos.get((id_ws, motivo), 0) > 30:     # como mucho un aviso cada 30 s
+            self._avisos[(id_ws, motivo)] = ahora
+            log(f"Descarto un mensaje de Kafka ({canal}) de {id_ws}: {motivo}")
+            self.auditar(id_ws, "MENSAJE_KAFKA_DESCARTADO", "ALERTA", f"{canal}: {motivo}")
+        return None
 
     def publicar_estado_red(self):
         if self.productor:
@@ -601,6 +639,10 @@ class Central:
         consumidor = crear_consumidor(self.broker, TOPIC_SOLICITUDES)
         log("Escuchando solicitudes de riego (Kafka)")
         for _, msg in mensajes(consumidor):
+            if msg["tipo"] == "CIFRADO":      # petición de riego manual hecha desde una estación
+                msg = self.abrir_kafka(msg, self.enlace_solicitudes, "solicitudes")
+                if msg is None:
+                    continue
             if msg["tipo"] in ("SOLICITUD", "REGISTRO", "PARAR_RIEGO"):
                 try:
                     if msg["tipo"] == "SOLICITUD":
@@ -688,7 +730,9 @@ class Central:
         log("Escuchando telemetría de los Engines (Kafka)")
         for _, msg in mensajes(consumidor):
             try:
-                self.procesar_telemetria(msg)
+                msg = self.abrir_kafka(msg, self.enlace_telemetria, "telemetria")
+                if msg is not None:
+                    self.procesar_telemetria(msg)
             except Exception as e:
                 log(f"Error procesando telemetría {msg}: {e}")
 
