@@ -7,7 +7,11 @@ Socket con su Monitor (protocol.py), cada segundo:
   SALUD#<id_ws>   -> OK#<id_ws> | KO#<id_ws>
   El ID de la WS lo recibe del Monitor, que ya lo ha validado con la Central.
 
-Kafka:
+Release 2: el Monitor le pasa por ese socket local la clave de cifrado de la WS (CLAVE#<id>#<clave>).
+  Sin clave, el Engine no publica nada y descarta las órdenes; si se la quitan (revocación) y
+  está regando, cierra la electroválvula.
+
+Kafka (los mensajes van CIFRADOS con la clave de la WS; lo que llegue sin cifrar se ignora):
   Recibe de la Central (wm.ordenes):  REGAR / PARAR / BLOQUEAR / ACTIVAR
   Publica a la Central (wm.telemetria): INICIO / RECHAZO / RIEGO (cada segundo) / FIN
   Riego manual desde la estación: publica una SOLICITUD en wm.solicitudes, que la
@@ -21,6 +25,7 @@ import socket
 import threading
 import time
 
+import seguridad
 from protocol import (ENQ, ACK, FinConversacion, recibir_byte,
                       recibir_mensaje, enviar_mensaje, unir, separar)
 from kafka_comun import (TOPIC_ORDENES, TOPIC_TELEMETRIA, TOPIC_SOLICITUDES, TOPIC_RESPUESTAS,
@@ -80,11 +85,31 @@ class Engine:
         self.lock = threading.RLock()
         self.riego = None        # dict con los datos del riego en curso
         self.parar_riego = threading.Event()
+        self.clave = None        # clave de cifrado de esta WS (nos la da el Monitor)
+        self.enlace_telemetria = seguridad.EnlaceKafka("telemetria")
+        self.enlace_ordenes = seguridad.EnlaceKafka("ordenes")
+        self.enlace_solicitudes = seguridad.EnlaceKafka("solicitudes")
 
     def publicar(self, tipo, **datos):
-        if self.productor and self.id_ws:
-            enviar(self.productor, TOPIC_TELEMETRIA, dict(tipo=tipo, id_ws=self.id_ws, **datos),
-                   clave=self.id_ws)
+        clave = self.clave
+        if self.productor and self.id_ws and clave:
+            sobre = self.enlace_telemetria.cifrar(clave, self.id_ws, dict(tipo=tipo, id_ws=self.id_ws, **datos))
+            enviar(self.productor, TOPIC_TELEMETRIA, sobre, clave=self.id_ws)
+
+    def recibir_clave(self, id_ws, texto):
+        """El Monitor nos entrega (o nos retira, si viene vacía) la clave de cifrado."""
+        self.id_ws = id_ws
+        if not texto:
+            if self.clave:
+                log("El Monitor me retira la clave: ya no puedo hablar con la Central")
+            self.clave = None
+            if self.riego:       # sin clave no recibiría órdenes: por seguridad se cierra la válvula
+                self.detener_riego("CLAVES_REVOCADAS")
+            return
+        nueva = seguridad.deb64(texto)
+        if nueva != self.clave:
+            self.clave = nueva
+            log("Clave de cifrado recibida del Monitor. Los mensajes de Kafka van cifrados")
 
     # =====================================================
     # SOCKET CON EL MONITOR
@@ -114,7 +139,10 @@ class Engine:
             if msg is None:
                 continue  # trama corrupta: ya se ha enviado NACK
             campos = separar(msg)
-            if campos[0] == "SALUD" and len(campos) >= 2:
+            if campos[0] == "CLAVE" and len(campos) >= 3:
+                self.recibir_clave(campos[1], campos[2])
+                enviar_mensaje(s, unir("OK", self.id_ws))
+            elif campos[0] == "SALUD" and len(campos) >= 2:
                 if self.id_ws != campos[1]:
                     self.id_ws = campos[1]
                     log(f"ID asignado por el Monitor: {self.id_ws}")
@@ -186,10 +214,14 @@ class Engine:
         if not id_fo or not ID_VALIDO.match(id_fo):
             log("Riego manual cancelado: hay que indicar un operario válido (letras, números, - o _)")
             return False
+        clave = self.clave
+        if not clave:
+            log("No tengo clave de cifrado (el Monitor no está autenticado con la Central): no puedo pedir el riego")
+            return False
         log(f"El operario {id_fo} solicita a la Central un riego manual en esta estación")
-        enviar(self.productor, TOPIC_SOLICITUDES,
-               {"tipo": "SOLICITUD", "origen": "FO", "id_fo": id_fo,
-                "id_ws": self.id_ws, "duracion": duracion or None})
+        solicitud = {"tipo": "SOLICITUD", "origen": "FO", "id_fo": id_fo,
+                     "id_ws": self.id_ws, "duracion": duracion or None}
+        enviar(self.productor, TOPIC_SOLICITUDES, self.enlace_solicitudes.cifrar(clave, self.id_ws, solicitud))
         return True
 
     def bucle_respuestas(self):
@@ -214,7 +246,17 @@ class Engine:
         for clave, msg in mensajes(consumidor):
             if not self.id_ws or clave != self.id_ws:
                 continue  # no es para esta WS
-            tipo = msg["tipo"]
+            if msg["tipo"] != "CIFRADO":
+                log("Descarto una orden que llegó SIN cifrar")
+                continue
+            if not self.clave:
+                continue
+            try:
+                msg = self.enlace_ordenes.descifrar(self.clave, self.id_ws, msg)
+            except seguridad.ErrorCanal as e:
+                log(f"Descarto una orden no válida: {e}")
+                continue
+            tipo = msg.get("tipo")
             if tipo == "REGAR":
                 dur = msg.get("duracion")
                 log(f"La Central ordena regar para {msg.get('id_fo')} "
