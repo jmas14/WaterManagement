@@ -3,8 +3,8 @@ WM_W - Weather Control Office (Release 2).
 
 Uso: python WM_W.py
 
-De momento: consultar_clima(), leer_config() y la maqueta del menú (consola +
-panel web en el puerto 8083). Solo funciona la opción 1 del menú.
+De momento: consultar_clima(), leer_config(), motivo_alerta() y la maqueta del
+menú (consola + panel web en el puerto 8083). Solo funciona la opción 1 del menú.
 """
 
 import json
@@ -13,6 +13,8 @@ import requests
 
 URL_OPENWEATHER = "https://api.openweathermap.org/data/2.5/weather"
 ARCHIVO_CONFIG = "wm_w_config.json"
+# Valores de weather[0].main de OpenWeather que significan que llueve
+LLUVIA = {"Rain", "Drizzle", "Thunderstorm"}
 
 
 def consultar_clima(ciudad, api_key):
@@ -49,6 +51,16 @@ def leer_config():
     return config
 
 
+def motivo_alerta(temp, clima):
+    """Decide si se puede regar con este clima.
+    Devuelve "HELADA" o "LLUVIA" si hay que suspender el riego, o None si se puede regar."""
+    if temp < 0:
+        return "HELADA"
+    if clima in LLUVIA:
+        return "LLUVIA"
+    return None
+
+
 def menu():
     """Menú de consola (maqueta): pide los datos, pero aún no hace nada con ellos."""
     while True:
@@ -67,7 +79,9 @@ def menu():
             for id_ws, ciudad in config["estaciones"].items():
                 try:
                     temp, clima = consultar_clima(ciudad, config["api_key"])
-                    print(f"  {id_ws}: {ciudad} -> {temp} C, {clima}")
+                    motivo = motivo_alerta(temp, clima)
+                    decision = f"ALERTA {motivo}" if motivo else "se puede regar"
+                    print(f"  {id_ws}: {ciudad} -> {temp} C, {clima} -> {decision}")
                 except Exception as e:
                     print(f"  {id_ws}: {ciudad} -> Error: {e}")
         elif op == "2":
