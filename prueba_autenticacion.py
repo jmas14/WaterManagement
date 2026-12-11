@@ -260,6 +260,28 @@ check("riego manual pedido desde el Engine (solicitud cifrada)", engine.pedir_ri
 check("...la Central lo acepta", esperar(lambda: central.ws["WS-01"].estado == "REGANDO", 8))
 check("...y termina", esperar(lambda: central.ws["WS-01"].estado == "DISPONIBLE", 10))
 
+print("5b) Auditoría de las acciones")
+central.bloquear("WS-01")
+central.activar("WS-01")
+check("auditoría: riego pedido por la Central (con IP)",
+      any(f["ip"] for f in auditoria(central, origen="CENTRAL", accion="SOLICITUD_RIEGO", resultado="OK")))
+check("auditoría: riego pedido por FO-01 desde el Engine, con su IP",
+      any(f["ip"] == "127.0.0.1" and "ws=WS-01" in f["detalle"] for f in auditoria(central, origen="FO-01", accion="SOLICITUD_RIEGO")))
+check("auditoría: fin de riego con motivo y volumen",
+      any("LIMITE_TIEMPO" in f["detalle"] and "volumen=" in f["detalle"] for f in auditoria(central, accion="FIN_RIEGO")))
+check("auditoría: bloqueo y activación hechos desde la Central",
+      len(auditoria(central, accion="BLOQUEAR_WS")) == 1 and len(auditoria(central, accion="ACTIVAR_WS")) == 1)
+central.procesar_solicitud({"id_fo": "FO-99", "id_ws": "WS-77", "origen": "FO", "ip": "10.0.0.9"})
+check("auditoría: solicitud denegada con su motivo y la IP del operario",
+      any(f["ip"] == "10.0.0.9" and "OPERADOR_NO_REGISTRADO" in f["detalle"] for f in auditoria(central, resultado="DENEGADA")))
+with central.db.lock:
+    columnas = [f[1] for f in central.db.conn.execute("PRAGMA table_info(auditoria)")]
+check("la tabla tiene fecha, quién, IP, acción, resultado y detalle",
+      columnas == ["id", "ts", "origen", "ip", "accion", "resultado", "detalle"])
+lineas = [json.loads(l) for l in open(ruta_db + ".auditoria.jsonl", encoding="utf-8")]
+check("el fichero JSON de auditoría tiene las mismas entradas con todos los campos",
+      len(lineas) >= 20 and all(set(l) == {"ts", "origen", "ip", "accion", "resultado", "detalle"} for l in lineas))
+
 prod = kafka_comun.crear_productor("x")
 kafka_comun.enviar(prod, kafka_comun.TOPIC_TELEMETRIA, {"tipo": "FIN", "id_ws": "WS-01", "motivo": "FUGA"}, clave="WS-01")
 falso = seg.EnlaceKafka("telemetria").cifrar(os.urandom(32), "WS-01", {"tipo": "FIN", "id_ws": "WS-01", "motivo": "FUGA"})

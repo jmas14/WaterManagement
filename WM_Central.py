@@ -36,7 +36,7 @@ from protocol import (ENQ, ACK, FinConversacion, recibir_byte,
                       recibir_mensaje, enviar_mensaje, unir, separar)
 from kafka_comun import (TOPIC_SOLICITUDES, TOPIC_RESPUESTAS, TOPIC_ORDENES,
                          TOPIC_TELEMETRIA, TOPIC_ESTADO_RED, asegurar_topics,
-                         crear_productor, crear_consumidor, enviar, mensajes)
+                         crear_productor, crear_consumidor, enviar, mensajes, ip_local)
 
 # =========================================================
 # CONFIGURACIÓN
@@ -271,6 +271,7 @@ class Central:
                     mensaje = enlace.descifrar(clave, id_ws, sobre)
                     if mensaje.get("id_ws") != id_ws:
                         raise seguridad.ErrorCanal("el ID del mensaje no coincide con el de la clave")
+                    mensaje.setdefault("ip", sobre.get("ip"))     # IP que declara el emisor (va fuera del cifrado)
                     return mensaje
                 except seguridad.ErrorCanal as e:
                     motivo = str(e)
@@ -362,6 +363,7 @@ class Central:
                 anterior = ws.estado
                 ws.averia = True
                 self.evento(f"{id_sesion}: FUGA detectada por el Monitor")
+                self.auditar(id_sesion, "FUGA", "ALERTA", "detectada por el Monitor", self._ip(conn))
                 if ws.regando:
                     self.orden_engine(ws.id, "PARAR", motivo="FUGA")
                     self.terminar_riego(ws, "FUGA")
@@ -374,6 +376,7 @@ class Central:
                 anterior = ws.estado
                 ws.averia = False
                 self.evento(f"{id_sesion}: avería resuelta")
+                self.auditar(id_sesion, "FUGA_RESUELTA", "OK", "", self._ip(conn))
                 self.actualizar(ws, anterior)
             return unir("OK", id_sesion), id_sesion
 
@@ -515,7 +518,7 @@ class Central:
                     self.terminar_riego(ws, "CLAVES_REVOCADAS")
                 self.evento(f"{id_ws}: claves REVOCADAS por {origen}")
                 self.actualizar(ws, anterior)
-        self.auditar(origen, "REVOCAR_CLAVES", "OK", id_ws, ip)
+        self.auditar(origen, "REVOCAR_CLAVES", "OK", id_ws, ip or ip_local())
         if conexion is not None:
             try:
                 conexion.shutdown(socket.SHUT_RDWR)   # despierta al hilo que atiende al Monitor
@@ -575,12 +578,16 @@ class Central:
         id_ws = msg.get("id_ws")
         origen = msg.get("origen", "FO")
         duracion = msg.get("duracion")
+        ip = msg.get("ip") or (ip_local() if origen == "CENTRAL" else None)
         self.evento(f"Solicitud de riego de {id_fo} ({origen}) en {id_ws}"
                     f" ({f'{duracion} s' if duracion else 'sin límite'})")
+        self.auditar(id_fo, "SOLICITUD_RIEGO", "OK",
+                     f"ws={id_ws} duracion={duracion or 'sin límite'} origen={origen}", ip)
         self.responder_fo(id_fo, "INFO", id_ws, texto="Solicitud recibida por CENTRAL. Comprobando la estación...")
 
         def denegar(motivo):
             self.evento(f"Solicitud de {id_fo} en {id_ws} DENEGADA: {motivo}")
+            self.auditar(id_fo, "SOLICITUD_RIEGO", "DENEGADA", f"ws={id_ws} motivo={motivo}", ip)
             self.responder_fo(id_fo, "DENEGADO", id_ws, motivo=motivo)
 
         if origen == "FO" and not self.db.operador_existe(id_fo):
@@ -607,6 +614,7 @@ class Central:
                               "REGISTRO_KO", None, motivo="OPERADOR_ID_INVALIDO")
             return
         nuevo = not self.db.operador_existe(id_fo)
+        self.auditar(id_fo, "REGISTRO_OPERADOR", "OK", "alta nueva" if nuevo else "ya registrado", msg.get("ip"))
         if nuevo:
             self.db.alta_operador(id_fo)
             self.evento(f"Alta del operador {id_fo} (registro desde su aplicación)")
@@ -626,6 +634,7 @@ class Central:
             else:
                 aviso = None
                 self.evento(f"El operador {id_fo} detiene el riego de {id_ws}")
+                self.auditar(id_fo, "PARAR_RIEGO", "OK", f"ws={id_ws}", msg.get("ip"))
                 self.orden_engine(id_ws, "PARAR", motivo="FINALIZADO_EN_WS", id_fo=id_fo)
         if aviso:
             self.evento(f"Parada de {id_fo} en {id_ws} no aplicada: {aviso}")
@@ -665,6 +674,8 @@ class Central:
         if duracion is None:
             duracion = time.time() - (ws.inicio_riego or time.time())
         exito = motivo in FINALES_CORRECTOS
+        self.auditar(ws.id, "FIN_RIEGO", "OK" if exito else "ALERTA",
+                     f"operador={ws.id_fo} motivo={motivo} volumen={volumen:.1f} L duracion={duracion:.0f} s")
         self.evento(f"{ws.id}: riego de {ws.id_fo} terminado ({motivo}). "
                     f"{volumen:.1f} L en {duracion:.0f} s")
         self.db.guardar_riego(ws.id, ws.id_fo,
@@ -787,6 +798,7 @@ class Central:
                 self.orden_engine(id_ws, "PARAR", motivo="BLOQUEO")
                 self.terminar_riego(ws, "BLOQUEO")
             self.evento(f"{id_ws}: bloqueada por CENTRAL (Fuera de Servicio)")
+            self.auditar("CENTRAL", "BLOQUEAR_WS", "OK", id_ws, ip_local())
             self.actualizar(ws, anterior)
         self.orden_engine(id_ws, "BLOQUEAR")
 
@@ -796,6 +808,7 @@ class Central:
             anterior = ws.estado
             ws.bloqueada = False
             self.evento(f"{id_ws}: activada por CENTRAL")
+            self.auditar("CENTRAL", "ACTIVAR_WS", "OK", id_ws, ip_local())
             self.actualizar(ws, anterior)
         self.orden_engine(id_ws, "ACTIVAR")
 

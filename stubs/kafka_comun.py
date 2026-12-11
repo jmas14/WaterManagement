@@ -33,8 +33,9 @@ class _C:
                 yield type("R", (), {"key": k, "value": v})()
             if not hay: time.sleep(0.05)
 def crear_consumidor(broker, *topics, grupo=None): return _C(topics, grupo)
+def ip_local(): return "127.0.0.1"
 def enviar(productor, topic, mensaje, clave=None):
-    productor.send(topic, key=clave, value=dict(mensaje, ts=time.time())); return True
+    productor.send(topic, key=clave, value=dict(mensaje, ts=time.time(), ip=ip_local())); return True
 def mensajes(consumidor):
     for r in consumidor:
         if isinstance(r.value, dict) and "tipo" in r.value: yield r.key, r.value
