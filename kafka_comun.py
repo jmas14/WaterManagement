@@ -13,6 +13,7 @@ destinatario (id_fo o id_ws), y cada consumidor ignora lo que no es para él.
 """
 
 import json
+import socket
 import time
 
 from kafka import KafkaAdminClient, KafkaConsumer, KafkaProducer
@@ -102,9 +103,26 @@ def _deserializar(valor):
         return None  # mensaje mal formado: se ignora
 
 
+_ip_propia = None
+
+
+def ip_local():
+    """IP de esta máquina en la red (sin enviar nada). Se añade a cada mensaje de Kafka para que la
+    Central pueda auditar desde dónde llega cada acción. Es un dato que declara el propio emisor."""
+    global _ip_propia
+    if _ip_propia is None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("10.255.255.255", 1))
+                _ip_propia = s.getsockname()[0]
+        except OSError:
+            _ip_propia = "127.0.0.1"
+    return _ip_propia
+
+
 def enviar(productor, topic, mensaje, clave=None):
     """Publica un mensaje. Devuelve False si Kafka no está disponible."""
-    mensaje = dict(mensaje, ts=time.time())
+    mensaje = dict(mensaje, ts=time.time(), ip=ip_local())
     try:
         productor.send(topic, key=clave, value=mensaje)
         productor.flush(timeout=5)
