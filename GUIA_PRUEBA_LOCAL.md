@@ -18,6 +18,7 @@ En esta terminal queda el panel de la Central. Comandos que acepta:
 | `r WS-01 10` | Iniciar un riego de 10 s (sin número = sin límite). `r * 10` = todas |
 | `b WS-01` | Bloquear (Fuera de Servicio). Para el riego si lo hay. `b *` = todas |
 | `a WS-01` | Activar de nuevo. `a *` = todas |
+| `x WS-01` | Revocar las claves de una WS (Release 2): queda Fuera de Servicio hasta que su Monitor se reautentique |
 | `o FO-07` | Dar de alta un operador |
 | `l` | Listar operadores |
 | `p` | Mostrar el panel |
@@ -29,10 +30,16 @@ Operadores dados de alta de serie: `FO-01` a `FO-05`.
 
 ## 2. Estación WS-01 (dos terminales)
 
-Monitor:
+A partir de la Release 2 una estación **tiene que darse de alta en el Registry** antes de conectarse.
+El Registry arranca con el resto (`docker compose up -d`) y crea su certificado en `certs/registry.crt`.
+
+Monitor (los parámetros `--registry` y `--cert` le dicen dónde está el Registry y en qué certificado confiar):
 ```
-docker compose run --rm --name ws1-m monitor 6001 central 5000 WS-01 "Parque Central"
+docker compose run --rm --name ws1-m monitor 6001 central 5000 WS-01 "Parque Central" --registry https://registry:8443 --cert certs/registry.crt
 ```
+La primera vez el Monitor avisa de que no tiene credenciales. En su terminal, escribe **`1`** (+ Enter)
+para darse de alta: guarda la credencial en `credenciales_WS-01.json` (no se sube a GitHub) y se conecta solo.
+Menú del Monitor: `1` alta · `2` autenticarse con la Central · `3` baja · `4` estado.
 Engine:
 ```
 docker compose run --rm engine kafka:29092 ws1-m:6001
@@ -44,8 +51,9 @@ Teclas del Engine (+ Enter): `K` simular fuga · `O` resolver fuga · `R 10` rie
 ## 3. Estación WS-02 (dos terminales más)
 
 ```
-docker compose run --rm --name ws2-m monitor 6001 central 5000 WS-02 "Jardin Norte"
+docker compose run --rm --name ws2-m monitor 6001 central 5000 WS-02 "Jardin Norte" --registry https://registry:8443 --cert certs/registry.crt
 ```
+(y `1` + Enter para darse de alta, como con WS-01)
 ```
 docker compose run --rm engine kafka:29092 ws2-m:6001
 ```
@@ -83,17 +91,33 @@ docker compose run --rm operador kafka:29092 FO-02 --fichero servicios.txt
 | 14 | Cerrar un Monitor durante un riego | Riego cortado (DESCONEXION), WS DESCONECTADA; al relanzarlo vuelve |
 | 15 | `docker restart central` durante un riego | Monitores se reconectan solos, el panel sale de la BD y el riego sigue |
 | 16 | `docker restart kafka` | Todos los módulos se reconectan solos |
+| 17 | Monitor sin credenciales | No se conecta; avisa de que hay que darse de alta (opción `1`) |
+| 18 | Opción `1` del Monitor | Alta en el Registry, credencial en `credenciales_<id>.json`, la WS aparece en la Central |
+| 19 | Monitor con un ID que no está en el Registry (credencial inventada) | La Central lo rechaza: NO_REGISTRADA, y no crea la estación |
+| 20 | Central `x WS-01` | WS-01 FUERA_SERVICIO, el Monitor NO reconecta solo y avisa; el Engine se queda sin clave (cierra la válvula si regaba) |
+| 21 | Opción `2` del Monitor tras la revocación | Se reautentica con una clave nueva y la WS vuelve a DISPONIBLE |
+| 22 | Opción `3` del Monitor (baja) | Credenciales borradas; la Central corta la conexión y no deja volver |
+| 23 | Ver el tráfico (p. ej. con Wireshark en el puerto 5000) | Solo el reto-respuesta va en claro; el resto no se lee |
+
+Todo el bloque 17–23 está automatizado en `python prueba_autenticacion.py` (68 comprobaciones, sin Docker ni Kafka).
 
 ## 6. Ver la base de datos
 
 ```
 docker exec central python -c "import sqlite3; c=sqlite3.connect('/app/wm.db'); [print(r) for r in c.execute('select * from estaciones')]"
 ```
-Tablas: `estaciones`, `operadores`, `riegos`, `eventos`.
+Tablas: `estaciones`, `operadores`, `riegos`, `eventos`, y de la Release 2 `registro_ws` (credenciales
+cifradas), `claves_ws` (versión y revocación de claves) y `auditoria` (quién, desde qué IP, qué acción).
+
+Auditoría (también se escribe en `wm.db.auditoria.jsonl`):
+```
+docker exec central python -c "import sqlite3; c=sqlite3.connect('/app/wm.db'); [print(r) for r in c.execute('select ts,origen,ip,accion,resultado,detalle from auditoria order by id desc limit 20')]"
+```
 
 ## 7. Apagar todo
 
 ```
 docker compose down
 ```
-Para empezar con la BD vacía, borrar `wm.db`.
+Para empezar con la BD vacía, borrar `wm.db*` **y** los `credenciales_*.json` (las altas viven en esa BD, así que
+las credenciales antiguas dejarían de valer).
