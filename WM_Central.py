@@ -8,7 +8,14 @@ Comunicación:
   - Kafka (kafka_comun.py) con los Engines (WM_WS_E) y los Operadores (WM_FO).
   - SQLite para estaciones, operadores, riegos y eventos.
 
-Mensajes Monitor -> Central (socket):
+Seguridad (Release 2): solo se admiten WS dadas de alta en el Registry (tabla registro_ws).
+  1) Autenticación, en claro, solo con reto-respuesta (la credencial nunca viaja):
+       AUTH#<id_ws>[#MANUAL]  -> RETO#<reto> | KO#NO_REGISTRADA | KO#CLAVES_REVOCADAS | KO#ID_INVALIDO
+       RESP#<HMAC(credencial, reto|id)> -> OK#<version>#<HMAC(credencial, CENTRAL|reto|id|version)> | KO#AUTH_FALLIDA
+     El Monitor comprueba también la prueba de la Central (autenticación mutua).
+  2) A partir de ahí, TODO va cifrado con AES-256-GCM: E#<paquete>, y dentro lo que sigue.
+
+Mensajes Monitor -> Central (socket, ya cifrados):
   REG#<id_ws>#<ubicacion>#<OK|KO>  alta o reconexión, con la salud actual
                                                 -> OK#<id_ws>#<estado> | KO#<motivo>
   FUGA#<id_ws>              avería detectada    -> OK#<id_ws>          | KO#<motivo>
@@ -24,6 +31,7 @@ import sqlite3
 import threading
 import time
 
+import seguridad
 from protocol import (ENQ, ACK, FinConversacion, recibir_byte,
                       recibir_mensaje, enviar_mensaje, unir, separar)
 from kafka_comun import (TOPIC_SOLICITUDES, TOPIC_RESPUESTAS, TOPIC_ORDENES,
@@ -59,6 +67,7 @@ def log(msg):
 
 class BaseDatos:
     def __init__(self, ruta):
+        self.ruta = ruta
         self.conn = sqlite3.connect(ruta, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
@@ -143,9 +152,10 @@ def _ahora():
 # =========================================================
 
 class Estacion:
-    def __init__(self, id_ws, ubicacion, bloqueada=False):
+    def __init__(self, id_ws, ubicacion, bloqueada=False, revocada=False):
         self.id = id_ws
         self.ubicacion = ubicacion
+        self.revocada = revocada  # sus claves se han revocado: fuera de servicio hasta que se reautentique
         self.conectada = False   # hay un Monitor registrado y vivo
         self.averia = False      # el Monitor ha avisado de FUGA
         self.bloqueada = bloqueada  # orden de la Central (persistente)
@@ -160,6 +170,8 @@ class Estacion:
     @property
     def estado(self):
         """El estado se deduce de los indicadores, por orden de prioridad."""
+        if self.revocada:
+            return FUERA_SERVICIO
         if not self.conectada:
             return DESCONECTADA
         if self.averia:
@@ -188,10 +200,15 @@ class Central:
         self.lock = threading.RLock()
         self.conexiones = {}   # {id_ws: socket del Monitor}
         self.ws = {}
+        # Release 2: claves de las WS (las credenciales las deja el Registry en la misma BD)
+        self.claves = seguridad.GestorClaves(self.db.conn, self.db.lock, ruta_db)
+        self.auditoria = seguridad.Auditoria(self.db.conn, self.db.lock, ruta_db + ".auditoria.jsonl")
+        revocadas = self.claves.revocadas()
         # Punto 1: al arrancar, cargar las WS de la BD. Todas DESCONECTADAS
         # hasta que su Monitor vuelva a conectar.
         for fila in self.db.cargar_estaciones():
-            self.ws[fila["id"]] = Estacion(fila["id"], fila["ubicacion"], bool(fila["bloqueada"]))
+            self.ws[fila["id"]] = Estacion(fila["id"], fila["ubicacion"], bool(fila["bloqueada"]),
+                                           fila["id"] in revocadas)
         for ws in self.ws.values():
             self.db.guardar_estacion(ws)
         self.productor = None
@@ -201,6 +218,13 @@ class Central:
     def evento(self, texto):
         log(texto)
         self.db.evento(texto)
+
+    def auditar(self, origen, accion, resultado="OK", detalle="", ip=None):
+        """Anota en el registro de auditoría: quién, desde dónde, qué y con qué resultado."""
+        try:
+            self.auditoria.registrar(origen, accion, resultado, detalle, ip)
+        except Exception as e:      # la auditoría nunca debe tumbar a la Central
+            log(f"No se pudo auditar {accion}: {e}")
 
     def actualizar(self, ws, estado_anterior):
         """Guarda la WS y, si su estado ha cambiado, lo anuncia."""
@@ -249,8 +273,9 @@ class Central:
     # SOCKETS: MONITORES
     # =====================================================
 
-    def procesar_monitor(self, campos, conn, id_sesion):
-        """Devuelve (respuesta, id_sesion). id_sesion es la WS registrada en esta conexión."""
+    def procesar_monitor(self, campos, conn, id_sesion, id_auth=None):
+        """Devuelve (respuesta, id_sesion). id_sesion es la WS registrada en esta conexión;
+        id_auth, la WS que se ha autenticado en ella (solo puede registrarse esa)."""
         codigo = campos[0]
 
         if codigo == "REG":
@@ -259,6 +284,9 @@ class Central:
             id_ws, ubicacion = campos[1], campos[2] or "Sin ubicacion"
             if not ID_VALIDO.match(id_ws):
                 return unir("KO", "ID_INVALIDO"), id_sesion
+            if id_ws != id_auth:
+                self.auditar(id_auth, "REGISTRO_MONITOR", "FALLO", f"intenta registrarse como {id_ws}", self._ip(conn))
+                return unir("KO", "ID_NO_AUTENTICADO"), id_sesion
             with self.lock:
                 if id_ws in self.conexiones and self.conexiones[id_ws] is not conn:
                     return unir("KO", "YA_CONECTADA"), id_sesion
@@ -272,6 +300,9 @@ class Central:
                 ws.averia = len(campos) > 3 and campos[3] == "KO"
                 self.conexiones[id_ws] = conn
                 self.evento(f"{'Alta' if nueva else 'Reconexión'} de {id_ws} en '{ubicacion}'")
+                self.auditar(id_ws, "REGISTRO_MONITOR", "OK",
+                             f"{'alta' if nueva else 'reconexión'} en '{ubicacion}', salud {'KO' if ws.averia else 'OK'}",
+                             self._ip(conn))
                 self.actualizar(ws, anterior)
                 estado = ws.estado
             if ws.bloqueada:
@@ -310,8 +341,60 @@ class Central:
 
         return unir("KO", "PETICION_DESCONOCIDA"), id_sesion
 
+    @staticmethod
+    def _ip(conn):
+        try:
+            return conn.getpeername()[0]
+        except OSError:
+            return None
+
+    def autenticar(self, msg, ip, estado):
+        """Fase de autenticación de un Monitor (todavía sin cifrar).
+        'estado' guarda lo de esta conexión. Devuelve (respuesta, canal_cifrado, cerrar)."""
+        campos = separar(msg)
+        if campos[0] == "AUTH" and len(campos) >= 2:
+            id_ws = campos[1]
+            manual = len(campos) > 2 and campos[2] == "MANUAL"
+            if not ID_VALIDO.match(id_ws):
+                self.auditar(id_ws[:30], "AUTENTICACION", "FALLO", "ID_INVALIDO", ip)
+                return unir("KO", "ID_INVALIDO"), None, True
+            if not self.claves.registrada(id_ws):
+                self.evento(f"{id_ws} rechazada: no está registrada en el Registry")
+                self.auditar(id_ws, "AUTENTICACION", "FALLO", "NO_REGISTRADA", ip)
+                return unir("KO", "NO_REGISTRADA"), None, True
+            _, revocada = self.claves.estado(id_ws)
+            if revocada and not manual:
+                self.auditar(id_ws, "AUTENTICACION", "FALLO", "CLAVES_REVOCADAS", ip)
+                return unir("KO", "CLAVES_REVOCADAS"), None, True
+            estado.update(id=id_ws, reto=seguridad.reto_nuevo(), manual=manual)
+            return unir("RETO", estado["reto"]), None, False
+
+        if campos[0] == "RESP" and len(campos) == 2 and estado.get("reto"):
+            id_ws, reto = estado["id"], estado.pop("reto")      # cada reto vale una sola vez
+            credencial = self.claves.credencial(id_ws)
+            if credencial is None or not seguridad.prueba_valida(seguridad.prueba(credencial, reto, id_ws), campos[1]):
+                self.evento(f"{id_ws}: autenticación FALLIDA (credencial incorrecta)")
+                self.auditar(id_ws, "AUTENTICACION", "FALLO", "CREDENCIAL_INCORRECTA", ip)
+                return unir("KO", "AUTH_FALLIDA"), None, True
+            _, revocada = self.claves.estado(id_ws)
+            if revocada:
+                if not estado["manual"]:
+                    return unir("KO", "CLAVES_REVOCADAS"), None, True
+                self.restaurar_claves(id_ws, ip)
+            version, _ = self.claves.estado(id_ws)
+            canal = seguridad.CanalCifrado(self.claves.clave(id_ws), id_ws, "C")
+            self.auditar(id_ws, "AUTENTICACION", "OK", f"versión de clave {version}", ip)
+            return (unir("OK", version, seguridad.prueba(credencial, "CENTRAL", reto, id_ws, version)),
+                    canal, False)
+
+        return unir("KO", "AUTENTICACION_REQUERIDA"), None, True
+
     def atender_monitor(self, conn, addr):
         id_ws = None
+        id_auth = None
+        canal = None            # canal cifrado: None hasta que el Monitor se autentica
+        estado_auth = {}
+        ip = addr[0]
         log(f"Nueva conexión desde {addr}")
         try:
             conn.settimeout(TIMEOUT_MONITOR)
@@ -328,13 +411,35 @@ class Central:
                 if msg is None:
                     log(f"Trama corrupta de {id_ws or addr}, enviado NACK")
                     continue
-                campos = separar(msg)
+
+                if canal is None:
+                    respuesta, canal, cerrar = self.autenticar(msg, ip, estado_auth)
+                    if canal:
+                        id_auth = estado_auth["id"]
+                        log(f"{id_auth} autenticada. Desde ahora la comunicación va cifrada")
+                    enviar_mensaje(conn, respuesta)
+                    if cerrar:
+                        break
+                    continue
+
+                partes = separar(msg)
+                if partes[0] != "E" or len(partes) != 2:
+                    self.auditar(id_auth, "MENSAJE_NO_CIFRADO", "FALLO", "se esperaba un mensaje cifrado", ip)
+                    enviar_mensaje(conn, unir("KO", "CIFRADO_OBLIGATORIO"))
+                    break
+                try:
+                    claro = canal.descifrar(partes[1])
+                except seguridad.ErrorCanal as e:
+                    log(f"Mensaje de {id_auth} rechazado: {e}. Cierro la conexión")
+                    self.auditar(id_auth, "MENSAJE_NO_VALIDO", "ALERTA", str(e), ip)
+                    break
+                campos = separar(claro)
                 if campos[0] != "VIVO":
                     log(f"Recibido de {id_ws or addr}: {campos}")
-                respuesta, id_ws = self.procesar_monitor(campos, conn, id_ws)
-                enviar_mensaje(conn, respuesta)
+                respuesta, id_ws = self.procesar_monitor(campos, conn, id_ws, id_auth)
+                enviar_mensaje(conn, unir("E", canal.cifrar(respuesta)))
         except socket.timeout:
-            log(f"{id_ws or addr} lleva {TIMEOUT_MONITOR} s sin dar señales")
+            log(f"{id_ws or id_auth or addr} lleva {TIMEOUT_MONITOR} s sin dar señales")
         except (ConnectionError, OSError) as e:
             log(f"Conexión con {id_ws or addr} perdida: {e}")
         finally:
@@ -351,6 +456,60 @@ class Central:
                             self.orden_engine(ws.id, "PARAR", motivo="DESCONEXION")
                             self.terminar_riego(ws, "DESCONEXION")
                         self.actualizar(ws, anterior)
+
+    # =====================================================
+    # REVOCACIÓN DE CLAVES
+    # =====================================================
+
+    def revocar_claves(self, id_ws, origen="CENTRAL", ip=None):
+        """Invalida las claves de una WS: se corta su conexión, queda FUERA_SERVICIO y su Monitor
+        ya no puede reconectar solo; tiene que volver a autenticarse a mano (menú del Monitor)."""
+        if not self.claves.registrada(id_ws):
+            return False
+        self.claves.revocar(id_ws)
+        with self.lock:
+            ws = self.ws.get(id_ws)
+            conexion = self.conexiones.get(id_ws)
+            if ws is not None:
+                anterior = ws.estado
+                ws.revocada = True
+                if ws.regando:       # sin clave ya no podemos mandar la orden de parar: el Engine se detiene solo
+                    self.terminar_riego(ws, "CLAVES_REVOCADAS")
+                self.evento(f"{id_ws}: claves REVOCADAS por {origen}")
+                self.actualizar(ws, anterior)
+        self.auditar(origen, "REVOCAR_CLAVES", "OK", id_ws, ip)
+        if conexion is not None:
+            try:
+                conexion.shutdown(socket.SHUT_RDWR)   # despierta al hilo que atiende al Monitor
+            except OSError:
+                pass
+        return True
+
+    def expulsar_dadas_de_baja(self):
+        """Si una WS conectada se ha dado de baja en el Registry, se le corta la conexión:
+        al intentar volver, la autenticación fallará con NO_REGISTRADA."""
+        with self.lock:
+            conectadas = list(self.conexiones.items())
+        for id_ws, conexion in conectadas:
+            if not self.claves.registrada(id_ws):
+                self.evento(f"{id_ws}: dada de baja en el Registry. Se corta su conexión")
+                self.auditar(id_ws, "EXPULSION_BAJA", "ALERTA", "dada de baja en el Registry con la conexión abierta")
+                try:
+                    conexion.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def restaurar_claves(self, id_ws, ip=None):
+        """El Monitor se ha autenticado a mano tras una revocación: recibe una clave nueva."""
+        self.claves.rehabilitar(id_ws)
+        with self.lock:
+            ws = self.ws.get(id_ws)
+            if ws is not None:
+                anterior = ws.estado
+                ws.revocada = False
+                self.evento(f"{id_ws}: reautenticada, clave nueva en uso")
+                self.actualizar(ws, anterior)
+        self.auditar(id_ws, "RESTAURAR_CLAVES", "OK", "reautenticación manual del Monitor", ip)
 
     def servidor_sockets(self):
         servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -539,9 +698,13 @@ class Central:
 
     def vigilancia(self):
         ultimo_estado_red = 0
+        ultima_baja = 0
         while True:
             time.sleep(1)
             ahora = time.time()
+            if ahora - ultima_baja >= 5:
+                ultima_baja = ahora
+                self.expulsar_dadas_de_baja()
             with self.lock:
                 for ws in self.ws.values():
                     if ws.reserva and ahora - ws.reserva[1] > TIMEOUT_AUTORIZACION:
@@ -594,7 +757,7 @@ class Central:
 
     def menu(self):
         ayuda = ("Comandos:  r <ws|*> [segundos]  iniciar riego  |  b <ws|*>  bloquear  |  "
-                 "a <ws|*>  activar\n           o <id>  alta de operador  |  "
+                 "a <ws|*>  activar\n           x <ws>  revocar claves  |  o <id>  alta de operador  |  "
                  "l  listar operadores  |  p  panel  |  h  ayuda")
         print(ayuda, flush=True)
         while True:
@@ -619,6 +782,9 @@ class Central:
                     self.evento(f"Alta del operador {partes[1]}")
                 else:
                     print("ID de operador no válido")
+            elif cmd == "x" and len(partes) == 2:
+                if not self.revocar_claves(partes[1]):
+                    print(f"La WS '{partes[1]}' no está registrada")
             elif cmd in ("r", "b", "a") and len(partes) >= 2:
                 for id_ws in self.objetivos(partes[1]):
                     if cmd == "r":
