@@ -89,3 +89,16 @@ services:
       - .:/app
     environment:
       - TZ=CET-1CEST,M3.5.0,M10.5.0/3
+
+  api_central:
+    image: watermanagement
+    container_name: api_central
+    command: ["python", "API_Central.py", "--puerto", "8090", "--db", "/app/wm.db"]
+    ports:
+      - "8090:8090"
+    volumes:
+      - .:/app
+    depends_on:
+      - central
+    environment:
+      - TZ=CET-1CEST,M3.5.0,M10.5.0/3
