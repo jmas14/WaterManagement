@@ -106,6 +106,11 @@ class BaseDatos:
             for id_fo in OPERADORES_INICIALES:
                 self.conn.execute("INSERT OR IGNORE INTO operadores VALUES (?, ?)",
                                   (id_fo, _ahora()))
+            # Release 2: alerta de clima de cada WS. Si la BD es de antes y no tiene la
+            # columna, se añade sin perder los datos que ya había.
+            columnas = [c["name"] for c in self.conn.execute("PRAGMA table_info(estaciones)")]
+            if "alerta_clima" not in columnas:
+                self.conn.execute("ALTER TABLE estaciones ADD COLUMN alerta_clima TEXT")
 
     def cargar_estaciones(self):
         with self.lock:
@@ -114,9 +119,10 @@ class BaseDatos:
     def guardar_estacion(self, ws):
         with self.lock, self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO estaciones VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO estaciones (id, ubicacion, estado, bloqueada, caudal,"
+                " volumen, id_fo, actualizado, alerta_clima) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (ws.id, ws.ubicacion, ws.estado, int(ws.bloqueada),
-                 round(ws.caudal, 2), round(ws.volumen, 2), ws.id_fo, _ahora()))
+                 round(ws.caudal, 2), round(ws.volumen, 2), ws.id_fo, _ahora(), ws.alerta_clima))
 
     def operador_existe(self, id_fo):
         with self.lock:
@@ -152,13 +158,14 @@ def _ahora():
 # =========================================================
 
 class Estacion:
-    def __init__(self, id_ws, ubicacion, bloqueada=False, revocada=False):
+    def __init__(self, id_ws, ubicacion, bloqueada=False, revocada=False, alerta_clima=None):
         self.id = id_ws
         self.ubicacion = ubicacion
         self.revocada = revocada  # sus claves se han revocado: fuera de servicio hasta que se reautentique
         self.conectada = False   # hay un Monitor registrado y vivo
         self.averia = False      # el Monitor ha avisado de FUGA
         self.bloqueada = bloqueada  # orden de la Central (persistente)
+        self.alerta_clima = alerta_clima  # "HELADA"/"LLUVIA" si WM_W ha avisado de mal clima; None si no
         self.regando = False
         self.caudal = 0.0
         self.volumen = 0.0
@@ -180,12 +187,16 @@ class Estacion:
             return FUERA_SERVICIO
         if self.regando:
             return REGANDO
+        # Después de REGANDO: si llega una alerta durante un riego, el riego sigue y la WS
+        # pasa a FUERA_SERVICIO en cuanto termina (no se aceptan riegos nuevos)
+        if self.alerta_clima:
+            return FUERA_SERVICIO
         return DISPONIBLE
 
     def resumen(self):
         return {"id": self.id, "ubicacion": self.ubicacion, "estado": self.estado,
                 "caudal": round(self.caudal, 2), "volumen": round(self.volumen, 2),
-                "id_fo": self.id_fo if self.regando else None}
+                "id_fo": self.id_fo if self.regando else None, "alerta_clima": self.alerta_clima}
 
 
 # =========================================================
@@ -213,7 +224,7 @@ class Central:
         # hasta que su Monitor vuelva a conectar.
         for fila in self.db.cargar_estaciones():
             self.ws[fila["id"]] = Estacion(fila["id"], fila["ubicacion"], bool(fila["bloqueada"]),
-                                           fila["id"] in revocadas)
+                                           fila["id"] in revocadas, fila["alerta_clima"])
         for ws in self.ws.values():
             self.db.guardar_estacion(ws)
         self.productor = None
