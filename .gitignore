@@ -14,3 +14,4 @@ certs/registry.key
 wm.db*
 credenciales_*.json
 wm_w_config.json
+certs/
