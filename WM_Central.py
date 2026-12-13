@@ -823,6 +823,50 @@ class Central:
             self.actualizar(ws, anterior)
         self.orden_engine(id_ws, "ACTIVAR")
 
+    # =====================================================
+    # ALERTAS DE CLIMA (Release 2, punto 1): las avisa WM_W a través de API_Central
+    # =====================================================
+
+    def aplicar_alerta_clima(self, id_ws, motivo, detalle="", ip=None):
+        """WM_W avisa de mal clima (HELADA o LLUVIA) en una WS: queda fuera de servicio.
+        Si está regando, el riego sigue y la WS pasa a FUERA_SERVICIO al terminar
+        (lo decide la propiedad Estacion.estado). Devuelve False si la WS no existe."""
+        with self.lock:
+            ws = self.ws.get(id_ws)
+            if ws is None:
+                self.evento(f"Alerta de clima para {id_ws} rechazada: la Central no conoce esa WS")
+                self.auditar("WM_W", "ALERTA_CLIMA", "FALLO", f"ws={id_ws} desconocida motivo={motivo}", ip)
+                return False
+            anterior = ws.estado
+            ws.alerta_clima = motivo
+            self.evento(f"{id_ws}: alerta de clima {motivo} ({detalle})" +
+                        (". Sigue regando: quedará Fuera de Servicio al terminar" if ws.regando else ""))
+            self.auditar("WM_W", "ALERTA_CLIMA", "ALERTA", f"ws={id_ws} motivo={motivo} {detalle}".strip(), ip)
+            self.actualizar(ws, anterior)
+            return True
+
+    def cancelar_alerta_clima(self, id_ws, ip=None):
+        """WM_W avisa de que el clima vuelve a ser favorable: se quita la alerta y la WS
+        vuelve a su estado normal (DISPONIBLE, salvo que esté bloqueada, en fuga...).
+        Devuelve False si la WS no existe."""
+        with self.lock:
+            ws = self.ws.get(id_ws)
+            if ws is None:
+                self.evento(f"Cancelación de alerta para {id_ws} rechazada: la Central no conoce esa WS")
+                self.auditar("WM_W", "ALERTA_CLIMA_FIN", "FALLO", f"ws={id_ws} desconocida", ip)
+                return False
+            if ws.alerta_clima is None:
+                # Ya estaba sin alerta: no cambia nada, pero se deja constancia
+                self.auditar("WM_W", "ALERTA_CLIMA_FIN", "OK", f"ws={id_ws} no tenía alerta activa", ip)
+                return True
+            anterior = ws.estado
+            motivo = ws.alerta_clima
+            ws.alerta_clima = None
+            self.evento(f"{id_ws}: fin de la alerta de clima {motivo}")
+            self.auditar("WM_W", "ALERTA_CLIMA_FIN", "OK", f"ws={id_ws} motivo_anterior={motivo}", ip)
+            self.actualizar(ws, anterior)
+            return True
+
     def menu(self):
         ayuda = ("Comandos:  r <ws|*> [segundos]  iniciar riego  |  b <ws|*>  bloquear  |  "
                  "a <ws|*>  activar\n           x <ws>  revocar claves  |  o <id>  alta de operador  |  "
