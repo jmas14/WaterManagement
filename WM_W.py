@@ -3,11 +3,14 @@ WM_W - Weather Control Office (Release 2).
 
 Uso: python WM_W.py
 
-De momento: consultar_clima(), leer_config(), motivo_alerta() y la maqueta del
-menú (consola + panel web en el puerto 8083). Solo funciona la opción 1 del menú.
+De momento: consultar_clima(), leer_config(), motivo_alerta(), mostrar_clima_WS()
+(vigila el clima cada 4 s) y la maqueta del menú (consola + panel web en el puerto
+8083). Solo funciona la opción 1 del menú.
 """
 
 import json
+import threading
+import time
 
 import requests
 
@@ -15,6 +18,11 @@ URL_OPENWEATHER = "https://api.openweathermap.org/data/2.5/weather"
 ARCHIVO_CONFIG = "wm_w_config.json"
 # Valores de weather[0].main de OpenWeather que significan que llueve
 LLUVIA = {"Rain", "Drizzle", "Thunderstorm"}
+PERIODO = 4          # segundos entre consultas a OpenWeather (enunciado)
+
+
+def log(msg):
+    print(f"\n[{time.strftime('%H:%M:%S')}] [WM_W] {msg}", flush=True)
 
 
 def consultar_clima(ciudad, api_key):
@@ -61,6 +69,43 @@ def motivo_alerta(temp, clima):
     return None
 
 
+def mostrar_clima_WS():
+    """Cada PERIODO segundos revisa el clima de todas las WS del archivo.
+    Solo escribe por pantalla cuando cambia algo: empieza o termina una alerta, o hay un error."""
+    ultimo = {}   # id_ws -> último resultado mostrado: "HELADA", "LLUVIA", "OK" o el texto del error
+    while True:
+        try:
+            config = leer_config()          # se relee cada vez: cambios en caliente
+        except Exception as e:
+            if ultimo.get("config") != str(e):
+                log(f"Error: {e}")
+                ultimo["config"] = str(e)
+            time.sleep(PERIODO)
+            continue
+        ultimo.pop("config", None)
+
+        for id_ws, ciudad in config["estaciones"].items():
+            try:
+                temp, clima = consultar_clima(ciudad, config["api_key"])
+            except Exception as e:
+                nuevo, texto = str(e), f"{id_ws} ({ciudad}): {e}"
+            else:
+                motivo = motivo_alerta(temp, clima)
+                nuevo = motivo or "OK"
+                if motivo:
+                    texto = f"ALERTA {motivo} en {id_ws} ({ciudad}, {temp} C, {clima})"
+                else:
+                    texto = f"{id_ws} ({ciudad}, {temp} C, {clima}): se puede regar"
+            if ultimo.get(id_ws) != nuevo:
+                log(texto)
+                ultimo[id_ws] = nuevo
+
+        # Olvidar las WS que se han quitado del archivo
+        for id_ws in [w for w in ultimo if w not in config["estaciones"]]:
+            del ultimo[id_ws]
+        time.sleep(PERIODO)
+
+
 def menu():
     """Menú de consola (maqueta): pide los datos, pero aún no hace nada con ellos."""
     while True:
@@ -99,6 +144,8 @@ def menu():
 
 if __name__ == "__main__":
     import clima_web; clima_web.arrancar()
+    # daemon=True: cuando el menú termina (opción 0), el hilo de mostrar_clima_WS termina con él
+    threading.Thread(target=mostrar_clima_WS, daemon=True).start()
     try:
         menu()
     except (KeyboardInterrupt, EOFError):
