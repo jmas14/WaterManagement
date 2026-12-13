@@ -3,22 +3,27 @@ WM_W - Weather Control Office (Release 2).
 
 Uso: python WM_W.py
 
-De momento: consultar_clima(), leer_config(), motivo_alerta(), mostrar_clima_WS()
-(vigila el clima cada 4 s) y la maqueta del menú (consola + panel web en el puerto
-8083). Solo funciona la opción 1 del menú.
+De momento: consultar_clima(), leer_config(), insertar_estacion(), motivo_alerta(),
+mostrar_clima_WS() (vigila el clima cada 4 s), sincronizar_registry() (trae las WS
+nuevas del Registry cada 15 s) y el menú (consola + panel web en el puerto
+8083). Funcionan las opciones 1 y 2 del menú.
 """
 
 import json
+import os
 import threading
 import time
 
 import requests
+
+from registry_cliente import ClienteRegistry
 
 URL_OPENWEATHER = "https://api.openweathermap.org/data/2.5/weather"
 ARCHIVO_CONFIG = "wm_w_config.json"
 # Valores de weather[0].main de OpenWeather que significan que llueve
 LLUVIA = {"Rain", "Drizzle", "Thunderstorm"}
 PERIODO = 4          # segundos entre consultas a OpenWeather (enunciado)
+PERIODO_REGISTRY = 15  # segundos entre consultas al Registry (las altas de WS son raras)
 
 
 def log(msg):
@@ -57,6 +62,22 @@ def leer_config():
         if campo not in config:
             raise Exception(f"Falta el campo '{campo}' en {ARCHIVO_CONFIG}")
     return config
+
+
+def insertar_estacion(id_ws, ciudad):
+    """Asigna una ciudad a una WS en el archivo de configuración.
+    Si la WS no está, la añade; si ya está, le cambia la ciudad.
+    Devuelve la ciudad que tenía antes, o None si la WS es nueva."""
+    config = leer_config()                      # el archivo tal como está ahora
+    anterior = config["estaciones"].get(id_ws)  # None si la WS no estaba
+    config["estaciones"][id_ws] = ciudad        # sirve igual para añadir y para cambiar
+    # Se escribe en un archivo temporal y luego se renombra de golpe: así el hilo
+    # mostrar_clima_WS nunca puede leer el archivo a medio escribir
+    tmp = ARCHIVO_CONFIG + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, ARCHIVO_CONFIG)
+    return anterior
 
 
 def motivo_alerta(temp, clima):
@@ -106,12 +127,50 @@ def mostrar_clima_WS():
         time.sleep(PERIODO)
 
 
+def sincronizar_registry():
+    """Cada PERIODO_REGISTRY segundos pide al Registry la lista de WS dadas de alta y añade
+    al archivo de configuración las que falten, con la ciudad por defecto.
+    No cambia la ciudad de las WS que ya están ni borra ninguna.
+    Si el Registry no responde, lo avisa una sola vez y lo sigue intentando."""
+    ultimo_error = None   # último error mostrado, para no repetirlo en cada vuelta
+    while True:
+        try:
+            config = leer_config()
+            for campo in ("registry", "registry_cert", "ciudad_por_defecto"):
+                if campo not in config:
+                    raise Exception(f"Falta el campo '{campo}' en {ARCHIVO_CONFIG}")
+            cliente = ClienteRegistry(config["registry"], config["registry_cert"])
+            registradas = cliente.listar()      # GET /api/ws: [{"id", "ubicacion", ...}, ...]
+        except Exception as e:
+            if str(e) != ultimo_error:
+                log(f"Registry: {e}")
+                ultimo_error = str(e)
+            time.sleep(PERIODO_REGISTRY)
+            continue
+        if ultimo_error is not None:
+            log("Registry: conexión recuperada")
+            ultimo_error = None
+
+        for ws in registradas:
+            id_ws = ws["id"]
+            if id_ws in config["estaciones"]:
+                continue                        # ya estaba: se respeta su ciudad
+            try:
+                insertar_estacion(id_ws, config["ciudad_por_defecto"])
+            except Exception as e:
+                log(f"No se pudo añadir {id_ws}: {e}")
+                continue
+            log(f"{id_ws} añadida desde el Registry con la ciudad {config['ciudad_por_defecto']}"
+                " (cámbiala con la opción 2)")
+        time.sleep(PERIODO_REGISTRY)
+
+
 def menu():
-    """Menú de consola (maqueta): pide los datos, pero aún no hace nada con ellos."""
+    """Menú de consola. La opción 3 todavía es una maqueta."""
     while True:
         print("\n========== WM_W - Oficina meteorológica ==========")
         print(" 1) Ver el clima de las estaciones")
-        print(" 2) Poner o cambiar la ciudad de una estación")
+        print(" 2) Asignar ciudad a WS")
         print(" 3) Quitar una estación")
         print(" 0) Salir")
         op = input("Opción: ").strip()
@@ -132,7 +191,18 @@ def menu():
         elif op == "2":
             id_ws = input("ID de la estación (p. ej. WS-01): ").strip()
             ciudad = input("Ciudad (p. ej. Alicante o Moscow,RU): ").strip()
-            print(f"Cambiar {id_ws} a {ciudad}: (pendiente de implementar)")
+            if not id_ws or not ciudad:
+                print("Hay que escribir el ID y la ciudad.")
+                continue
+            try:
+                anterior = insertar_estacion(id_ws, ciudad)
+            except Exception as e:
+                print("Error:", e)
+                continue
+            if anterior is None:
+                print(f"{id_ws} añadida con la ciudad {ciudad}.")
+            else:
+                print(f"{id_ws}: ciudad cambiada de {anterior} a {ciudad}.")
         elif op == "3":
             id_ws = input("ID de la estación: ").strip()
             print(f"Quitar {id_ws}: (pendiente de implementar)")
@@ -146,6 +216,8 @@ if __name__ == "__main__":
     import clima_web; clima_web.arrancar()
     # daemon=True: cuando el menú termina (opción 0), el hilo de mostrar_clima_WS termina con él
     threading.Thread(target=mostrar_clima_WS, daemon=True).start()
+    # En otro hilo: si el Registry (AWS) tarda o cae, la vigilancia del clima no se entera
+    threading.Thread(target=sincronizar_registry, daemon=True).start()
     try:
         menu()
     except (KeyboardInterrupt, EOFError):
