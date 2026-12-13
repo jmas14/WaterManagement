@@ -1,6 +1,9 @@
 {
   "api_key": "AQUI_VA_EL_API_KEY",
   "api_central": "http://api_central:8090",
+  "registry": "https://registry:8443",
+  "registry_cert": "certs/registry.crt",
+  "ciudad_por_defecto": "Alicante",
   "estaciones": {
     "WS-01": "Alicante",
     "WS-02": "Madrid"
