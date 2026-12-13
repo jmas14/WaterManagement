@@ -51,6 +51,7 @@ DESCONECTADA = "DESCONECTADA"
 TIMEOUT_MONITOR = 10        # s sin noticias del Monitor -> DESCONECTADA
 TIMEOUT_AUTORIZACION = 5    # s que esperamos a que el Engine abra la válvula
 TIMEOUT_TELEMETRIA = 5      # s sin telemetría durante un riego -> se da por terminado
+PERIODO_AVISOS_CLIMA = 1    # s entre revisiones de la tabla avisos_clima (la escribe API_Central)
 PERIODO_ESTADO_RED = 5      # s entre publicaciones del estado de la red
 OPERADORES_INICIALES = ["FO-01", "FO-02", "FO-03", "FO-04", "FO-05"]
 ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,20}$")
@@ -111,6 +112,20 @@ class BaseDatos:
             columnas = [c["name"] for c in self.conn.execute("PRAGMA table_info(estaciones)")]
             if "alerta_clima" not in columnas:
                 self.conn.execute("ALTER TABLE estaciones ADD COLUMN alerta_clima TEXT")
+            # Release 2: avisos de clima que deja API_Central (cuando se los envía WM_W).
+            # Cada aviso es una fila nueva; la Central los procesa en orden y los marca.
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS avisos_clima (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    id_ws TEXT NOT NULL,
+                    tipo TEXT NOT NULL,          -- ALERTA o CANCELACION
+                    motivo TEXT,                 -- HELADA o LLUVIA (solo en ALERTA)
+                    detalle TEXT,                -- ciudad, temperatura...
+                    ip TEXT,                     -- IP de WM_W, para la auditoría
+                    procesado INTEGER NOT NULL DEFAULT 0
+                )
+            """)
 
     def cargar_estaciones(self):
         with self.lock:
@@ -123,6 +138,16 @@ class BaseDatos:
                 " volumen, id_fo, actualizado, alerta_clima) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (ws.id, ws.ubicacion, ws.estado, int(ws.bloqueada),
                  round(ws.caudal, 2), round(ws.volumen, 2), ws.id_fo, _ahora(), ws.alerta_clima))
+
+    def avisos_clima_pendientes(self):
+        """Avisos de clima que la Central todavía no ha procesado, en el orden en que llegaron."""
+        with self.lock:
+            return [dict(f) for f in self.conn.execute(
+                "SELECT * FROM avisos_clima WHERE procesado = 0 ORDER BY id")]
+
+    def marcar_aviso_clima(self, id_aviso):
+        with self.lock, self.conn:
+            self.conn.execute("UPDATE avisos_clima SET procesado = 1 WHERE id = ?", (id_aviso,))
 
     def operador_existe(self, id_fo):
         with self.lock:
@@ -867,6 +892,27 @@ class Central:
             self.actualizar(ws, anterior)
             return True
 
+    def bucle_avisos_clima(self):
+        """Cada PERIODO_AVISOS_CLIMA segundos mira si API_Central ha dejado avisos de clima
+        en la tabla avisos_clima y los aplica en orden. Así la Central se entera de las
+        alertas de WM_W sin que API_Central tenga que hablar directamente con ella."""
+        while True:
+            try:
+                for aviso in self.db.avisos_clima_pendientes():
+                    if aviso["tipo"] == "ALERTA":
+                        self.aplicar_alerta_clima(aviso["id_ws"], aviso["motivo"],
+                                                  aviso["detalle"] or "", aviso["ip"])
+                    elif aviso["tipo"] == "CANCELACION":
+                        self.cancelar_alerta_clima(aviso["id_ws"], aviso["ip"])
+                    else:
+                        self.auditar("API_CENTRAL", "AVISO_CLIMA", "FALLO",
+                                     f"tipo desconocido '{aviso['tipo']}' para {aviso['id_ws']}", aviso["ip"])
+                    # Se marca aunque se haya rechazado: así no se repite en cada vuelta
+                    self.db.marcar_aviso_clima(aviso["id"])
+            except Exception as e:      # un fallo leyendo la BD no debe parar el hilo
+                log(f"Error leyendo avisos de clima: {e}")
+            time.sleep(PERIODO_AVISOS_CLIMA)
+
     def menu(self):
         ayuda = ("Comandos:  r <ws|*> [segundos]  iniciar riego  |  b <ws|*>  bloquear  |  "
                  "a <ws|*>  activar\n           x <ws>  revocar claves  |  o <id>  alta de operador  |  "
@@ -919,6 +965,8 @@ class Central:
         self.mostrar_panel()
         # Los sockets primero: los Monitores pueden registrarse aunque Kafka tarde
         threading.Thread(target=self.servidor_sockets, daemon=True).start()
+        # Avisos de clima (WM_W -> API_Central -> BD): no necesitan Kafka
+        threading.Thread(target=self.bucle_avisos_clima, daemon=True).start()
         asegurar_topics(self.broker)
         self.productor = crear_productor(self.broker)
         log("Conectada a Kafka")
