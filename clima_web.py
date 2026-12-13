@@ -11,9 +11,8 @@ leerán y cambiarán los datos reales.
 Rutas (servidor de web_comun.py):
   GET  /             -> la página del panel
   GET  /api/estado   -> JSON con las WS, su ciudad y su clima (la página lo pide cada segundo)
-  POST /api/accion   -> las mismas opciones que el menú de consola:
+  POST /api/accion   -> la misma opción 2 del menú de consola:
                         {"accion": "ciudad", "id_ws": "WS-01", "ciudad": "Alicante"}
-                        {"accion": "quitar", "id_ws": "WS-01"}
 
 Puerto: variable de entorno WEB_PORT (8083 por defecto).
 """
@@ -59,8 +58,6 @@ def accion(datos):
         if not ciudad:
             return 400, {"error": "Escribe una ciudad."}
         _mensaje(f"[web] Cambiar {id_ws} a {ciudad}: pendiente de implementar.")
-    elif datos.get("accion") == "quitar":
-        _mensaje(f"[web] Quitar {id_ws}: pendiente de implementar.")
     else:
         return 400, {"error": "Acción desconocida."}
     return 501, {"error": "Pendiente de implementar."}
@@ -136,7 +133,6 @@ _PLANTILLA = r"""<!doctype html>
       </div>
       <div class="fila-botones">
         <button class="btn" type="submit">Guardar ciudad</button>
-        <button class="btn peligro" id="b-quitar" type="button">Quitar estaci&oacute;n</button>
       </div>
     </form>
     <p class="retro" id="retro" role="status"></p>
@@ -213,7 +209,6 @@ $("form").addEventListener("submit", ev => {
   if (!ciudad) { retro("Escribe una ciudad.", true); return; }
   accion({accion: "ciudad", id_ws: id, ciudad});
 });
-$("b-quitar").addEventListener("click", () => { const id = idValido(); if (id) accion({accion: "quitar", id_ws: id}); });
 
 async function actualizar() {
   try {
