@@ -6,7 +6,7 @@ Uso: python WM_W.py
 De momento: consultar_clima(), leer_config(), insertar_estacion(), motivo_alerta(),
 mostrar_clima_WS() (vigila el clima cada 4 s), sincronizar_registry() (trae las WS
 nuevas del Registry cada 15 s) y el menú (consola + panel web en el puerto
-8083). Funcionan las opciones 1 y 2 del menú.
+8083).
 """
 
 import json
@@ -166,12 +166,11 @@ def sincronizar_registry():
 
 
 def menu():
-    """Menú de consola. La opción 3 todavía es una maqueta."""
+    """Menú de consola de WM_W."""
     while True:
         print("\n========== WM_W - Oficina meteorológica ==========")
         print(" 1) Ver el clima de las estaciones")
         print(" 2) Asignar ciudad a WS")
-        print(" 3) Quitar una estación")
         print(" 0) Salir")
         op = input("Opción: ").strip()
         if op == "1":
@@ -203,9 +202,6 @@ def menu():
                 print(f"{id_ws} añadida con la ciudad {ciudad}.")
             else:
                 print(f"{id_ws}: ciudad cambiada de {anterior} a {ciudad}.")
-        elif op == "3":
-            id_ws = input("ID de la estación: ").strip()
-            print(f"Quitar {id_ws}: (pendiente de implementar)")
         elif op == "0":
             break
         else:
