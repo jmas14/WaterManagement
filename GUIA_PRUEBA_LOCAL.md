@@ -18,6 +18,8 @@ En esta terminal queda el panel de la Central. Comandos que acepta:
 | `r WS-01 10` | Iniciar un riego de 10 s (sin número = sin límite). `r * 10` = todas |
 | `b WS-01` | Bloquear (Fuera de Servicio). Para el riego si lo hay. `b *` = todas |
 | `a WS-01` | Activar de nuevo. `a *` = todas |
+| `f WS-01` | Simular una fuga desde la Central (como la tecla K del Engine): el Monitor la detecta y la WS pasa a FUGA. `f *` = todas |
+| `s WS-01` | Resolver la fuga simulada (como la tecla O del Engine). `s *` = todas |
 | `x WS-01` | Revocar las claves de una WS (Release 2): queda Fuera de Servicio hasta que su Monitor se reautentique |
 | `o FO-07` | Dar de alta un operador |
 | `l` | Listar operadores |

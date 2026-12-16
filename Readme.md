@@ -94,6 +94,9 @@ conoce la credencial (autenticación mutua). Cada WS tiene su propia clave, deri
 y con un número de secuencia (un mensaje repetido o manipulado se rechaza y se audita). Los mensajes de Kafka entre
 el Engine y la Central van cifrados con la misma clave; lo que llega sin cifrar se descarta.
 
+**Fuga desde la Central.** En la Central, `f WS-01` simula una fuga y `s WS-01` la resuelve: la Central manda al Engine una
+orden cifrada (como las teclas K y O de su consola), el Monitor detecta el KO y avisa, y la WS pasa a FUGA o vuelve a DISPONIBLE.
+
 **Revocación.** En la Central, `x WS-01` revoca las claves: la WS queda fuera de servicio, su Monitor no reconecta
 solo y tiene que usar la opción 2 de su menú (*autenticarse*) para recibir una clave nueva. Si una WS conectada se da
 de baja en el Registry, la Central le corta la conexión.
