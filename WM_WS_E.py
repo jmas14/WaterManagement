@@ -12,7 +12,7 @@ Release 2: el Monitor le pasa por ese socket local la clave de cifrado de la WS 
   está regando, cierra la electroválvula.
 
 Kafka (los mensajes van CIFRADOS con la clave de la WS; lo que llegue sin cifrar se ignora):
-  Recibe de la Central (wm.ordenes):  REGAR / PARAR / BLOQUEAR / ACTIVAR
+  Recibe de la Central (wm.ordenes):  REGAR / PARAR / BLOQUEAR / ACTIVAR / SIMULAR_FUGA / RESOLVER_FUGA
   Publica a la Central (wm.telemetria): INICIO / RECHAZO / RIEGO (cada segundo) / FIN
   Riego manual desde la estación: publica una SOLICITUD en wm.solicitudes, que la
   Central valida igual que si viniera de un operador.
@@ -277,6 +277,15 @@ class Engine:
                 if self.bloqueada:
                     log("*** ACTIVADA de nuevo por la Central ***")
                 self.bloqueada = False
+            elif tipo == "SIMULAR_FUGA":
+                # Igual que la tecla K, pero pedido desde la Central: el Engine responde KO al
+                # Monitor y este avisa de la fuga (la Central no marca nada por su cuenta)
+                self.averia = True
+                log("*** FUGA simulada por orden de la Central: respondo KO al Monitor ***")
+                self.detener_riego("FUGA")
+            elif tipo == "RESOLVER_FUGA":
+                self.averia = False
+                log("Fuga resuelta por orden de la Central: respondo OK al Monitor")
 
     # =====================================================
     # MENÚ DE LA ESTACIÓN
