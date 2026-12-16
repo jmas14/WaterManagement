@@ -55,6 +55,35 @@ services:
     environment:
       - TZ=CET-1CEST,M3.5.0,M10.5.0/3
 
+  api_central:
+    image: arrozconpolloxd/watermanagement:latest
+    container_name: api_central
+    restart: unless-stopped
+    # Comparte wm.db con la Central: escribe los avisos de clima y lee el estado para el Front.
+    # La clave de la API (la que WM_W manda en X-API-Key) va en un fichero .env junto a este compose
+    # (WM_API_KEY=...). NO se sube a GitHub: ver .env.ejemplo.
+    command: ["python", "API_Central.py", "--puerto", "8090", "--db", "/data/wm.db"]
+    ports:
+      - "8090:8090"
+    volumes:
+      - central_data:/data
+    environment:
+      - TZ=CET-1CEST,M3.5.0,M10.5.0/3
+      - WM_API_KEY=${WM_API_KEY:-}
+
+  front:
+    image: arrozconpolloxd/watermanagement:latest
+    container_name: front
+    restart: unless-stopped
+    # Web pública del panel. El navegador consulta a la API en API_URL (IP pública del router, puerto 8090).
+    command: ["python", "front.py"]
+    ports:
+      - "8091:8091"
+    environment:
+      - TZ=CET-1CEST,M3.5.0,M10.5.0/3
+      - FRONT_PORT=8091
+      - API_URL=http://54.205.133.6:8090
+
 volumes:
   kafka_data:
   central_data:

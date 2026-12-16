@@ -102,3 +102,19 @@ services:
       - central
     environment:
       - TZ=CET-1CEST,M3.5.0,M10.5.0/3
+      - WM_API_KEY=${WM_API_KEY:-}
+
+  front:
+    image: watermanagement
+    container_name: front
+    command: ["python", "front.py"]
+    ports:
+      - "8091:8091"
+    volumes:
+      - .:/app
+    depends_on:
+      - api_central
+    environment:
+      - TZ=CET-1CEST,M3.5.0,M10.5.0/3
+      - FRONT_PORT=8091
+      - API_URL=http://localhost:8090
