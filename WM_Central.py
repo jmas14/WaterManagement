@@ -848,6 +848,19 @@ class Central:
             self.actualizar(ws, anterior)
         self.orden_engine(id_ws, "ACTIVAR")
 
+    def simular_fuga(self, id_ws):
+        """Pide al Engine de la WS que simule una fuga (como la tecla K de su consola).
+        La fuga la detecta y notifica el Monitor, como siempre: la Central solo da la orden."""
+        self.auditar("CENTRAL", "SIMULAR_FUGA", "OK", id_ws, ip_local())
+        self.evento(f"{id_ws}: la CENTRAL pide simular una fuga")
+        self.orden_engine(id_ws, "SIMULAR_FUGA")
+
+    def resolver_fuga(self, id_ws):
+        """Pide al Engine que deje de simular la fuga (como la tecla O)."""
+        self.auditar("CENTRAL", "RESOLVER_FUGA_MANUAL", "OK", id_ws, ip_local())
+        self.evento(f"{id_ws}: la CENTRAL pide resolver la fuga")
+        self.orden_engine(id_ws, "RESOLVER_FUGA")
+
     # =====================================================
     # ALERTAS DE CLIMA (Release 2, punto 1): las avisa WM_W a través de API_Central
     # =====================================================
@@ -915,7 +928,8 @@ class Central:
 
     def menu(self):
         ayuda = ("Comandos:  r <ws|*> [segundos]  iniciar riego  |  b <ws|*>  bloquear  |  "
-                 "a <ws|*>  activar\n           x <ws>  revocar claves  |  o <id>  alta de operador  |  "
+                 "a <ws|*>  activar\n           f <ws|*>  simular fuga  |  s <ws|*>  resolver fuga  |  "
+                 "x <ws>  revocar claves\n           o <id>  alta de operador  |  "
                  "l  listar operadores  |  p  panel  |  h  ayuda")
         print(ayuda, flush=True)
         while True:
@@ -943,6 +957,12 @@ class Central:
             elif cmd == "x" and len(partes) == 2:
                 if not self.revocar_claves(partes[1]):
                     print(f"La WS '{partes[1]}' no está registrada")
+            elif cmd in ("f", "s") and len(partes) >= 2:
+                for id_ws in self.objetivos(partes[1]):
+                    if cmd == "f":
+                        self.simular_fuga(id_ws)
+                    else:
+                        self.resolver_fuga(id_ws)
             elif cmd in ("r", "b", "a") and len(partes) >= 2:
                 for id_ws in self.objetivos(partes[1]):
                     if cmd == "r":
