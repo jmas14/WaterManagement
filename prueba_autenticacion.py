@@ -295,6 +295,16 @@ check("telemetría falsa (sin cifrar o con otra clave): la Central la ignora y s
 check("órdenes falsas: el Engine las ignora", not engine.bloqueada)
 check("auditoría: mensajes de Kafka descartados como ALERTA", len(auditoria(central, accion="MENSAJE_KAFKA_DESCARTADO")) >= 2)
 
+print("5c) Fuga simulada y resuelta desde la Central")
+central.simular_fuga("WS-01")
+check("el Engine simula la fuga por orden cifrada de la Central", esperar(lambda: engine.averia, 8))
+check("...el Monitor la detecta y la Central marca FUGA", esperar(lambda: central.ws["WS-01"].estado == "FUGA", 10))
+central.resolver_fuga("WS-01")
+check("...al resolverla, el Engine vuelve a responder OK", esperar(lambda: not engine.averia, 8))
+check("...y la estación vuelve a DISPONIBLE", esperar(lambda: central.ws["WS-01"].estado == "DISPONIBLE", 10))
+check("auditoría: fuga simulada y resuelta desde la Central",
+      len(auditoria(central, accion="SIMULAR_FUGA")) == 1 and len(auditoria(central, accion="RESOLVER_FUGA_MANUAL")) == 1)
+
 print("6) Revocación de claves")
 clave_vieja = monitor.clave
 check("la Central revoca las claves de WS-01", central.revocar_claves("WS-01"))
