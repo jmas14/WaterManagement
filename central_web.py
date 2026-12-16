@@ -8,8 +8,10 @@ Sirve, con el servidor HTTP de la librería estándar (sin instalar nada):
   GET /             -> la página del panel (HTML incrustado aquí abajo)
   GET /api/estado   -> JSON con las estaciones, para que la página lo consulte cada segundo
 
-  POST /api/accion  -> órdenes de la Central (punto 11): regar, bloquear y activar una o todas las WS.
-                       Reutiliza los mismos métodos que el menú de la consola (procesar_solicitud, bloquear, activar).
+  POST /api/accion  -> órdenes de la Central (punto 11): regar, bloquear, activar, simular fuga y arreglar fuga
+                       de una o todas las WS.
+                       Reutiliza los mismos métodos que el menú de la consola (procesar_solicitud, bloquear, activar,
+                       simular_fuga, resolver_fuga).
 
 Puerto: variable de entorno PORT (la que Railway asigna) o, si no existe, 8080.
 
@@ -183,6 +185,8 @@ PAGINA = r"""<!doctype html>
          background: linear-gradient(160deg, #7cc8ff, #4a7fe8); box-shadow: var(--sombra-1); }
   .btn.bloq { background: linear-gradient(160deg, #ffc58a, #f09a3e); color: var(--tx-oscuro); }
   .btn.act { background: linear-gradient(160deg, #3ab67c, #2a9462); }
+  .btn.fuga { background: linear-gradient(160deg, #ef6a6a, #d03b3b); }
+  .btn.arreglo { background: linear-gradient(160deg, #5aa9e6, #3a82c4); }
   .btn:disabled { opacity: .55; cursor: default; }
   .ayuda { margin: 8px 0 0; font-size: .85rem; color: var(--suave); }
   .retro { margin: 12px 0 0; font-size: .92rem; font-weight: 700; min-height: 1.2em; }
@@ -259,6 +263,8 @@ PAGINA = r"""<!doctype html>
         <button class="btn" type="button" data-accion="regar">Iniciar riego</button>
         <button class="btn bloq" type="button" data-accion="bloquear">Bloquear</button>
         <button class="btn act" type="button" data-accion="activar">Activar</button>
+        <button class="btn fuga" type="button" data-accion="simular_fuga">Simular fuga</button>
+        <button class="btn arreglo" type="button" data-accion="resolver_fuga">Arreglar fuga</button>
       </div>
       <p class="retro" id="c-retro" role="status"></p>
     </form>
@@ -439,7 +445,7 @@ setInterval(actualizar, 1000);
 def _accion(central, datos):
     """Órdenes del punto 11: regar, bloquear o activar una WS (o todas). Devuelve (código HTTP, JSON)."""
     accion, ws = datos.get("accion"), datos.get("ws")
-    if accion not in ("regar", "bloquear", "activar"):
+    if accion not in ("regar", "bloquear", "activar", "simular_fuga", "resolver_fuga"):
         return 400, {"error": "Acción no válida."}
     with central.lock:
         if ws == "*":
@@ -467,6 +473,10 @@ def _accion(central, datos):
                                             "duracion": duracion or None})
             elif accion == "bloquear":
                 central.bloquear(id_ws)
+            elif accion == "simular_fuga":
+                central.simular_fuga(id_ws)
+            elif accion == "resolver_fuga":
+                central.resolver_fuga(id_ws)
             else:
                 central.activar(id_ws)
     threading.Thread(target=trabajo, daemon=True).start()
