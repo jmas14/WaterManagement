@@ -5,6 +5,7 @@ Uso: python WM_W.py
 
 De momento: consultar_clima(), leer_config(), insertar_estacion(), motivo_alerta(),
 avisar_api_central() (manda la alerta o su cancelación a la API_Central),
+enviar_clima() (manda el último clima medido para que el Front lo muestre),
 mostrar_clima_WS() (vigila el clima cada 4 s y avisa a la API_Central), sincronizar_registry() (trae las WS
 nuevas del Registry cada 15 s) y el menú (consola + panel web en el puerto
 8083).
@@ -99,6 +100,15 @@ def cabeceras_api():
     return {"X-API-Key": clave} if clave else {}
 
 
+def enviar_clima(url_api, id_ws, ciudad, temp, clima):
+    """Manda a la API_Central el último clima medido de una WS (PUT <url_api>/api/clima/<id_ws>),
+    para que el Front lo muestre. Lanza una excepción si la API no lo acepta (no contesta 202)."""
+    r = requests.put(f"{url_api.rstrip('/')}/api/clima/{id_ws}", timeout=3, headers=cabeceras_api(),
+                     json={"ciudad": ciudad, "temp": temp, "clima": clima})
+    if r.status_code != 202:
+        raise Exception(f"API_Central contestó {r.status_code}: {r.text.strip()[:100]}")
+
+
 def avisar_api_central(url_api, id_ws, motivo, ciudad=None, temp=None):
     """Avisa a la API_Central del clima de una WS.
     Si hay motivo ("HELADA" o "LLUVIA"), manda la alerta:     PUT    <url_api>/api/alertas/<id_ws>
@@ -123,6 +133,7 @@ def mostrar_clima_WS():
     ultimo = {}   # id_ws -> último resultado mostrado: "HELADA", "LLUVIA", "OK" o el texto del error
     avisado = {}  # id_ws -> último aviso que la API_Central ha aceptado: "HELADA", "LLUVIA" o None
     error_api = None   # último error de la API_Central mostrado, para no repetirlo cada 4 s
+    clima_enviado = {}  # id_ws -> hora (time.time()) del último clima que la API_Central aceptó
     while True:
         try:
             config = leer_config()          # se relee cada vez: cambios en caliente
@@ -147,6 +158,14 @@ def mostrar_clima_WS():
                     texto = f"ALERTA {motivo} en {id_ws} ({ciudad}, {temp} C, {clima})"
                 else:
                     texto = f"{id_ws} ({ciudad}, {temp} C, {clima}): se puede regar"
+                # El clima medido se manda cada 15 s para que el Front lo muestre. Si falla no se avisa aquí:
+                # el aviso de alerta de abajo ya informa de que la API_Central no responde.
+                if time.time() - clima_enviado.get(id_ws, 0) >= 15:
+                    try:
+                        enviar_clima(config["api_central"], id_ws, ciudad, temp, clima)
+                        clima_enviado[id_ws] = time.time()
+                    except Exception:
+                        pass
                 # Avisar si la API_Central aún no sabe esto. La primera vez (WS que no está en
                 # avisado) se avisa siempre, también del buen tiempo: así, si WM_W se reinicia,
                 # se cancela una alerta que se hubiera quedado puesta.
@@ -177,6 +196,8 @@ def mostrar_clima_WS():
             del ultimo[id_ws]
         for id_ws in [w for w in avisado if w not in config["estaciones"]]:
             del avisado[id_ws]
+        for id_ws in [w for w in clima_enviado if w not in config["estaciones"]]:
+            del clima_enviado[id_ws]
         time.sleep(PERIODO)
 
 
