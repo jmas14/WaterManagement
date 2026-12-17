@@ -155,6 +155,20 @@ check("POST -> 405", http_("POST", "/api/alertas/WS-01", cuerpo_alerta, clave=CL
 check("inyección SQL en el ID no pasa", http_("PUT", "/api/alertas/x';DROP%20TABLE%20estaciones;--", cuerpo_alerta, clave=CLAVE)[0] == 400)
 check("la tabla estaciones sigue ahí", http_("GET", "/api/ws")[0] == 200 and len(http_("GET", "/api/ws")[1]) == 2)
 
+print("5b) Clima medido (lo que muestra el Front)")
+cuerpo_clima = {"ciudad": "Alicante", "temp": 14.5, "clima": "Clouds"}
+check("PUT /api/clima sin clave -> 401", http_("PUT", "/api/clima/WS-01", cuerpo_clima)[0] == 401)
+check("PUT /api/clima con clave -> 202", http_("PUT", "/api/clima/WS-01", cuerpo_clima, clave=CLAVE)[0] == 202)
+cl = http_("GET", "/api/estado")[1].get("clima", {}).get("WS-01", {})
+check("/api/estado devuelve el clima de WS-01", cl.get("temp") == 14.5 and cl.get("ciudad") == "Alicante" and cl.get("clima") == "Clouds")
+check("/api/clima tambien lo devuelve", "WS-01" in http_("GET", "/api/clima")[1])
+check("temp que no es un numero -> 400", http_("PUT", "/api/clima/WS-01", {"temp": "caliente"}, clave=CLAVE)[0] == 400)
+check("temp imposible -> 400", http_("PUT", "/api/clima/WS-01", {"temp": 999}, clave=CLAVE)[0] == 400)
+check("ID raro en /api/clima -> 400", http_("PUT", "/api/clima/WS%2001", cuerpo_clima, clave=CLAVE)[0] == 400)
+API_Central.CADUCIDAD_CLIMA = -1
+check("un clima que no se renueva caduca", "WS-01" not in http_("GET", "/api/estado")[1].get("clima", {}))
+API_Central.CADUCIDAD_CLIMA = 120
+
 print("6) La API solo lee")
 con = sqlite3.connect(Path(ruta_db).resolve().as_uri() + "?mode=ro", uri=True)
 try:
