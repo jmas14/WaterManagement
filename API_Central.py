@@ -22,6 +22,10 @@ Escritura (la usa WM_W; pide la cabecera X-API-Key si la API se arrancó con la 
   PUT    /api/alertas/<id_ws>   {"motivo": "HELADA"|"LLUVIA", "ciudad": "...", "temp": -4.8}
                                 -> 202: alerta registrada (la Central la aplicará)
   DELETE /api/alertas/<id_ws>   -> 202: cancelación registrada
+  PUT    /api/clima/<id_ws>     {"ciudad": "...", "temp": 14.2, "clima": "Clouds"}
+                                -> 202: último clima medido (WM_W lo manda cada pocos segundos). Se guarda
+                                solo en memoria y caduca a los CADUCIDAD_CLIMA segundos sin renovarse.
+                                /api/estado y /api/clima lo devuelven para que el Front lo muestre.
 
 Códigos: 200 correcto, 202 aviso aceptado, 400 datos mal formados, 401 falta la clave o es incorrecta,
 404 ruta o WS desconocida, 405 método no permitido, 413 cuerpo demasiado grande, 503 la Central aún
@@ -49,6 +53,7 @@ PUERTO_POR_DEFECTO = 8090
 MAX_CUERPO = 65536                                   # bytes: nadie necesita mandar más a esta API
 ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,20}$")   # mismo formato de ID que usa la Central
 MOTIVOS = {"HELADA", "LLUVIA"}                       # los que decide motivo_alerta() en WM_W
+CADUCIDAD_CLIMA = 120                                # segundos: si WM_W deja de avisar, el clima deja de mostrarse
 
 
 def log(msg):
@@ -102,6 +107,26 @@ class Avisos:
                 self.auditoria.registrar("API_CENTRAL", accion, resultado, detalle, ip)
             except Exception as e:      # auditar nunca debe tumbar la API
                 log(f"No se pudo auditar {accion}: {e}")
+
+
+class Climas:
+    """Último clima medido por WM_W en cada WS. Solo vive en memoria: es un dato que se renueva cada
+    pocos segundos, no hace falta guardarlo en la BD."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._datos = {}      # id_ws -> (ciudad, temp, clima, momento)
+
+    def poner(self, id_ws, ciudad, temp, clima):
+        with self._lock:
+            self._datos[id_ws] = (ciudad, temp, clima, time.time())
+
+    def todas(self):
+        """{id_ws: {ciudad, temp, clima, hace_s}} sin las que han caducado."""
+        ahora = time.time()
+        with self._lock:
+            return {i: {"ciudad": c, "temp": t, "clima": cl, "hace_s": int(ahora - m)}
+                    for i, (c, t, cl, m) in self._datos.items() if ahora - m <= CADUCIDAD_CLIMA}
 
 
 class Lector:
@@ -182,7 +207,9 @@ def _entero(texto, defecto, minimo, maximo):
         return defecto
 
 
-def crear_manejador(avisos, lector, clave_api):
+def crear_manejador(avisos, lector, clave_api, climas=None):
+    climas = climas if climas is not None else Climas()
+
     class Manejador(BaseHTTPRequestHandler):
         server_version = "API_Central"
         timeout = 10                      # un cliente que se queda mudo no retiene el hilo para siempre
@@ -206,6 +233,32 @@ def crear_manejador(avisos, lector, clave_api):
             if len(partes) == 3 and partes[0] == "api" and partes[1] == "alertas":
                 return partes[2]
             return None
+
+        def _id_clima(self):
+            """Devuelve el <id_ws> de /api/clima/<id_ws>, o None si la ruta no es esa."""
+            partes = self.path.split("?")[0].strip("/").split("/")
+            if len(partes) == 3 and partes[0] == "api" and partes[1] == "clima":
+                return partes[2]
+            return None
+
+        def _poner_clima(self):
+            """WM_W manda el último clima medido de una WS (se muestra en el Front)."""
+            try:
+                id_ws = self._id_clima()
+                if not self._autorizado():
+                    return self._responder(401, {"error": "Falta la cabecera X-API-Key o no es correcta"})
+                if not ID_VALIDO.match(id_ws):
+                    raise ErrorApi(400, "ID de WS no válido")
+                datos = self._leer_cuerpo()
+                if not isinstance(datos, dict):
+                    raise ErrorApi(400, "El cuerpo debe ser un objeto JSON")
+                temp = datos.get("temp")
+                if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not -90 <= temp <= 70:
+                    raise ErrorApi(400, "temp debe ser un número entre -90 y 70")
+                climas.poner(id_ws, str(datos.get("ciudad", "?"))[:40], float(temp), str(datos.get("clima", "?"))[:30])
+                self._responder(202, {"id_ws": id_ws, "aviso": "CLIMA"})
+            except ErrorApi as e:
+                self._responder(e.codigo, {"error": e.mensaje})
 
         def _autorizado(self):
             """Las escrituras piden X-API-Key si la API se arrancó con clave (compara en tiempo constante)."""
@@ -242,6 +295,8 @@ def crear_manejador(avisos, lector, clave_api):
 
         def do_PUT(self):
             """WM_W avisa de una alerta de clima en una WS."""
+            if self._id_clima() is not None:
+                return self._poner_clima()
             try:
                 id_ws = self._id_ws()
                 if id_ws is None:
@@ -287,7 +342,9 @@ def crear_manejador(avisos, lector, clave_api):
             ruta = url.path.rstrip("/") or "/"
             try:
                 if ruta == "/api/estado":
-                    return self._responder(200, lector.estado())
+                    return self._responder(200, dict(lector.estado(), clima=climas.todas()))
+                if ruta == "/api/clima":
+                    return self._responder(200, climas.todas())
                 if ruta == "/api/ws":
                     return self._responder(200, lector.estaciones())
                 if ruta.startswith("/api/ws/"):
