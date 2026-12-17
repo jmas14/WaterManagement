@@ -270,7 +270,14 @@ function crearTarjeta() {
 
 function chip(texto, clase) { return el("span", "chip" + (clase ? " " + clase : ""), texto); }
 
-function actualizarTarjeta(r, e) {
+const CLIMA_ES = {Clear: "despejado", Clouds: "nublado", Rain: "lluvia", Drizzle: "llovizna", Thunderstorm: "tormenta",
+  Snow: "nieve", Mist: "neblina", Fog: "niebla", Haze: "calima", Smoke: "humo", Dust: "polvo"};
+
+function textoClima(c) {
+  return c.ciudad + ": " + c.temp.toFixed(1) + " °C, " + (CLIMA_ES[c.clima] || String(c.clima).toLowerCase());
+}
+
+function actualizarTarjeta(r, e, climas) {
   r.el.dataset.estado = e.estado;
   r.id.textContent = e.id;
   r.ubi.textContent = e.ubicacion;
@@ -287,7 +294,9 @@ function actualizarTarjeta(r, e) {
     r.fo.textContent = "Operario: " + (e.id_fo || "-");
     r.el.style.setProperty("--nivel", Math.min(Math.max(e.caudal / CAUDAL_MAX, 0.12), 0.92).toFixed(2));
   }
-  r.clima.textContent = e.alerta_clima ? "Alerta de clima: " + (e.alerta_clima === "HELADA" ? "helada" : e.alerta_clima === "LLUVIA" ? "lluvia" : e.alerta_clima) : "Clima favorable";
+  const medido = climas && climas[e.id] ? textoClima(climas[e.id]) : null;   // lo manda WM_W; caduca solo
+  const alerta = e.alerta_clima ? "Alerta de clima: " + (e.alerta_clima === "HELADA" ? "helada" : e.alerta_clima === "LLUVIA" ? "lluvia" : e.alerta_clima) : "Clima favorable";
+  r.clima.textContent = medido ? alerta + " (" + medido + ")" : alerta;
   const fichas = [chip("Registrada"), chip(e.bloqueada ? "Bloqueada" : "Activa")];
   if (e.claves_revocadas) fichas.push(chip("Claves revocadas", "alerta"));
   if (e.alerta_clima) fichas.push(chip("ALERTA " + e.alerta_clima, "alerta"));
@@ -357,7 +366,7 @@ function pintar(datos) {
     vistos.add(e.id);
     if (!tarjetas.has(e.id)) tarjetas.set(e.id, crearTarjeta());
     const r = tarjetas.get(e.id);
-    actualizarTarjeta(r, e);
+    actualizarTarjeta(r, e, datos.clima);
     if (rejilla.children[i] !== r.el) rejilla.insertBefore(r.el, rejilla.children[i] || null);
   });
   for (const [id, r] of tarjetas) if (!vistos.has(id)) { r.el.remove(); tarjetas.delete(id); }
