@@ -5,7 +5,7 @@ Uso: python WM_W.py
 
 De momento: consultar_clima(), leer_config(), insertar_estacion(), motivo_alerta(),
 avisar_api_central() (manda la alerta o su cancelación a la API_Central),
-mostrar_clima_WS() (vigila el clima cada 4 s), sincronizar_registry() (trae las WS
+mostrar_clima_WS() (vigila el clima cada 4 s y avisa a la API_Central), sincronizar_registry() (trae las WS
 nuevas del Registry cada 15 s) y el menú (consola + panel web en el puerto
 8083).
 """
@@ -108,8 +108,12 @@ def avisar_api_central(url_api, id_ws, motivo, ciudad=None, temp=None):
 
 def mostrar_clima_WS():
     """Cada PERIODO segundos revisa el clima de todas las WS del archivo.
-    Solo escribe por pantalla cuando cambia algo: empieza o termina una alerta, o hay un error."""
+    Solo escribe por pantalla cuando cambia algo: empieza o termina una alerta, o hay un error.
+    Cuando cambia la decisión de una WS (alerta o clima favorable), se lo avisa a la API_Central.
+    Si el aviso falla, lo reintenta en la siguiente vuelta hasta que la API_Central lo acepta."""
     ultimo = {}   # id_ws -> último resultado mostrado: "HELADA", "LLUVIA", "OK" o el texto del error
+    avisado = {}  # id_ws -> último aviso que la API_Central ha aceptado: "HELADA", "LLUVIA" o None
+    error_api = None   # último error de la API_Central mostrado, para no repetirlo cada 4 s
     while True:
         try:
             config = leer_config()          # se relee cada vez: cambios en caliente
@@ -125,6 +129,7 @@ def mostrar_clima_WS():
             try:
                 temp, clima = consultar_clima(ciudad, config["api_key"])
             except Exception as e:
+                # Sin datos del clima no se avisa de nada: no saber el clima no es buen tiempo
                 nuevo, texto = str(e), f"{id_ws} ({ciudad}): {e}"
             else:
                 motivo = motivo_alerta(temp, clima)
@@ -133,6 +138,27 @@ def mostrar_clima_WS():
                     texto = f"ALERTA {motivo} en {id_ws} ({ciudad}, {temp} C, {clima})"
                 else:
                     texto = f"{id_ws} ({ciudad}, {temp} C, {clima}): se puede regar"
+                # Avisar si la API_Central aún no sabe esto. La primera vez (WS que no está en
+                # avisado) se avisa siempre, también del buen tiempo: así, si WM_W se reinicia,
+                # se cancela una alerta que se hubiera quedado puesta.
+                if id_ws not in avisado or avisado[id_ws] != motivo:
+                    try:
+                        avisar_api_central(config["api_central"], id_ws, motivo, ciudad, temp)
+                    except requests.exceptions.RequestException:
+                        # No hay conexión (apagada, URL mal, AWS caído...): un solo mensaje para todas las WS
+                        if error_api != "caida":
+                            log(f"API_Central no responde en {config['api_central']}. Se reintentará cada {PERIODO} s")
+                            error_api = "caida"
+                    except Exception as e:
+                        # Contestó, pero no aceptó el aviso (p. ej. 400 por un ID mal escrito)
+                        if error_api != str(e):
+                            log(f"API_Central no aceptó el aviso de {id_ws}: {e}. Se reintentará")
+                            error_api = str(e)
+                    else:
+                        avisado[id_ws] = motivo
+                        if error_api is not None:
+                            log("API_Central: conexión recuperada")
+                            error_api = None
             if ultimo.get(id_ws) != nuevo:
                 log(texto)
                 ultimo[id_ws] = nuevo
@@ -140,6 +166,8 @@ def mostrar_clima_WS():
         # Olvidar las WS que se han quitado del archivo
         for id_ws in [w for w in ultimo if w not in config["estaciones"]]:
             del ultimo[id_ws]
+        for id_ws in [w for w in avisado if w not in config["estaciones"]]:
+            del avisado[id_ws]
         time.sleep(PERIODO)
 
 
