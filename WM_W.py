@@ -4,6 +4,7 @@ WM_W - Weather Control Office (Release 2).
 Uso: python WM_W.py
 
 De momento: consultar_clima(), leer_config(), insertar_estacion(), motivo_alerta(),
+avisar_api_central() (manda la alerta o su cancelación a la API_Central),
 mostrar_clima_WS() (vigila el clima cada 4 s), sincronizar_registry() (trae las WS
 nuevas del Registry cada 15 s) y el menú (consola + panel web en el puerto
 8083).
@@ -88,6 +89,21 @@ def motivo_alerta(temp, clima):
     if clima in LLUVIA:
         return "LLUVIA"
     return None
+
+
+def avisar_api_central(url_api, id_ws, motivo, ciudad=None, temp=None):
+    """Avisa a la API_Central del clima de una WS.
+    Si hay motivo ("HELADA" o "LLUVIA"), manda la alerta:     PUT    <url_api>/api/alertas/<id_ws>
+    Si motivo es None (el clima es favorable), la cancela:     DELETE <url_api>/api/alertas/<id_ws>
+    Si la API_Central no lo acepta (no contesta 202) o no responde, lanza una excepción."""
+    url = f"{url_api.rstrip('/')}/api/alertas/{id_ws}"
+    if motivo:
+        r = requests.put(url, timeout=3,
+                         json={"motivo": motivo, "ciudad": ciudad, "temp": temp})
+    else:
+        r = requests.delete(url, timeout=3)
+    if r.status_code != 202:
+        raise Exception(f"API_Central contestó {r.status_code}: {r.text.strip()[:100]}")
 
 
 def mostrar_clima_WS():
