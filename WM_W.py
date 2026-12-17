@@ -91,17 +91,26 @@ def motivo_alerta(temp, clima):
     return None
 
 
+def cabeceras_api():
+    """Cabecera X-API-Key para las escrituras en la API_Central. La clave se lee de la variable de
+    entorno WM_API_KEY (la misma con la que se arranca la API_Central) y nunca va en el archivo de
+    configuración, para no subirla a GitHub por error. Sin variable, no se manda cabecera."""
+    clave = os.environ.get("WM_API_KEY", "").strip()
+    return {"X-API-Key": clave} if clave else {}
+
+
 def avisar_api_central(url_api, id_ws, motivo, ciudad=None, temp=None):
     """Avisa a la API_Central del clima de una WS.
     Si hay motivo ("HELADA" o "LLUVIA"), manda la alerta:     PUT    <url_api>/api/alertas/<id_ws>
     Si motivo es None (el clima es favorable), la cancela:     DELETE <url_api>/api/alertas/<id_ws>
     Si la API_Central no lo acepta (no contesta 202) o no responde, lanza una excepción."""
     url = f"{url_api.rstrip('/')}/api/alertas/{id_ws}"
+    cabeceras = cabeceras_api()
     if motivo:
-        r = requests.put(url, timeout=3,
+        r = requests.put(url, timeout=3, headers=cabeceras,
                          json={"motivo": motivo, "ciudad": ciudad, "temp": temp})
     else:
-        r = requests.delete(url, timeout=3)
+        r = requests.delete(url, timeout=3, headers=cabeceras)
     if r.status_code != 202:
         raise Exception(f"API_Central contestó {r.status_code}: {r.text.strip()[:100]}")
 
