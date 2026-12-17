@@ -68,6 +68,8 @@ La API_Central es un proceso aparte que comparte `wm.db` con la Central. **Escri
 | `PUT /api/alertas/{id}` | WM_W | Alerta de clima `{"motivo": "HELADA"\|"LLUVIA", "ciudad": "...", "temp": -4.8}` |
 | `DELETE /api/alertas/{id}` | WM_W | El clima vuelve a ser favorable |
 
+Las escrituras (`PUT` y `DELETE`) piden la cabecera `X-API-Key`. WM_W la lee de la variable de entorno `WM_API_KEY` (la misma con la que se arranca la API_Central), por ejemplo `WM_API_KEY=<clave> python WM_W.py`. La clave no se guarda en `wm_w_config.json`.
+
 Las escrituras exigen la cabecera `X-API-Key` si la API se arranca con la variable `WM_API_KEY` (en AWS va en un
 fichero `.env` junto al compose; ver `.env.ejemplo`). El cuerpo está limitado a 64 KB, los accesos con clave incorrecta
 y los avisos quedan en la auditoría, y la API abre la base de datos en modo solo lectura para consultar.
